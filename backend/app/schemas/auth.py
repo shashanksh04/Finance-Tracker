@@ -34,6 +34,10 @@ class TokenResponse(BaseModel):
     token_type: str = "bearer"
 
 
+class SignUpStatus(BaseModel):
+    open: bool
+
+
 class TokenRefresh(BaseModel):
     refresh_token: str
 

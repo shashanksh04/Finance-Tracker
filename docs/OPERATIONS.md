@@ -84,6 +84,12 @@ generated file. Autogenerate compares models against the database, and because m
 indexes the database never had, it can propose dropping indexes that exist only in the ORM
 definition. Review the `upgrade()` body before committing.
 
+## Letting someone create an account
+
+New accounts are blocked unless `ALLOW_SIGN_UPS=true`; existing ones are not affected. To add someone,
+put that line in `.env`, run `docker compose up -d app`, and have them sign up. Then remove it and run
+the same command again. With `deploy.sh`, use `backend/.env` and `sudo systemctl restart finance-api`.
+
 ## Rotating `OLLAMA_API_KEY`
 
 This is the fix for the largest outstanding problem, and the restart requirement is easy to get

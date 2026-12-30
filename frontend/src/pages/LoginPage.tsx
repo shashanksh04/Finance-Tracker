@@ -4,11 +4,13 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useAuthStore } from '../store/authStore';
 import { Eye, EyeOff, LogIn } from 'lucide-react';
+import { useSignUpsOpen } from '../hooks/useSignUpsOpen';
 import { loginSchema, LoginForm } from '../utils/validation';
 import toast from 'react-hot-toast';
 
 export function LoginPage() {
   const { login } = useAuthStore();
+  const signUpsOpen = useSignUpsOpen();
   const [showPassword, setShowPassword] = useState(false);
   const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<LoginForm>({
     resolver: zodResolver(loginSchema),
@@ -55,9 +57,9 @@ export function LoginPage() {
             </button>
           </form>
 
-          <p className="text-center text-sm text-surface-500 dark:text-surface-400 mt-6">
+          {signUpsOpen && <p className="text-center text-sm text-surface-500 dark:text-surface-400 mt-6">
             Don't have an account? <Link to="/register" className="text-primary-600 dark:text-primary-400 font-medium hover:text-primary-700 dark:hover:text-primary-300">Sign up</Link>
-          </p>
+          </p>}
         </div>
       </div>
       <div className="hidden lg:flex flex-1 bg-gradient-to-br from-primary-600 via-primary-700 to-surface-900 items-center justify-center p-12">

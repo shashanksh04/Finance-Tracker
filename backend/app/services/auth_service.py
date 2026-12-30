@@ -5,6 +5,7 @@ from app.models.login_record import LoginRecord
 from app.models.category import Category
 from app.models.alert import AlertPreference
 from app.models.account import Account
+from app.core.config import settings
 from app.core.security import hash_password, verify_password, create_access_token, create_refresh_token, decode_token
 from app.schemas.auth import UserCreate, UserLogin
 from fastapi import HTTPException, status
@@ -38,7 +39,15 @@ class AuthService:
     def __init__(self, db: AsyncSession):
         self.db = db
 
+    async def sign_ups_open(self) -> bool:
+        if settings.ALLOW_SIGN_UPS:
+            return True
+        return (await self.db.execute(select(User.id).limit(1))).first() is None
+
     async def register(self, data: UserCreate) -> dict:
+        # Before the email check, so a closed site doesn't reveal who has an account.
+        if not await self.sign_ups_open():
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This site isn't accepting new accounts.")
         result = await self.db.execute(select(User).where(User.email == data.email, User.deleted_at.is_(None)))
         if result.scalar_one_or_none():
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Email already registered")

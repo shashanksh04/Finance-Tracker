@@ -16,6 +16,10 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
 
+    # Whether anyone who finds the site can create an account. The very first
+    # account can always be created, so a new install is never locked out.
+    ALLOW_SIGN_UPS: bool = False
+
     REDIS_URL: str = f"redis://:{os.getenv('REDIS_PASSWORD', '')}@localhost:6379/0"
     CELERY_BROKER_URL: str = f"redis://:{os.getenv('REDIS_PASSWORD', '')}@localhost:6379/1"
     CELERY_RESULT_BACKEND: str = f"redis://:{os.getenv('REDIS_PASSWORD', '')}@localhost:6379/2"

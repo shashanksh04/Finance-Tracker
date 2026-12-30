@@ -86,7 +86,7 @@
 
 | File | Prefix | Methods (rate limited) |
 |------|--------|------------------------|
-| `auth.py` | `/api/auth` | `POST /register 5/m` `POST /login 10/m` `POST /refresh` `POST /logout` (blacklist access 30m + refresh 7d body) `GET /me` `PUT /profile` whitelist `POST /change-password` `PATCH /onboarding` |
+| `auth.py` | `/api/auth` | `GET /sign-ups` `POST /register 5/m` (403 unless `ALLOW_SIGN_UPS` or no users yet) `POST /login 10/m` `POST /refresh` `POST /logout` (blacklist access 30m + refresh 7d body) `GET /me` `PUT /profile` whitelist `POST /change-password` `PATCH /onboarding` |
 | `accounts.py` | `/api/accounts` | `GET /?include_archived&page(0 wrapped)` `POST /` `GET /{id}` `GET /{id}/summary` `PUT /{id}` `DELETE /{id}` soft bulk `transactions/recurring deleted+updated` |
 | `categories.py` | `/api/categories` | `GET /?type=income\|expense&page` pattern `^(income\|expense)$` `POST /` `POST /seed` `GET /{id}` `PUT /{id}` `DELETE /{id}` |
 | `category_rules.py` | `/api/category-rules` | `GET /` `POST /` `GET /{id}` `PUT /{id}` `DELETE /{id}` |

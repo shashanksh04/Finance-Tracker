@@ -1,13 +1,15 @@
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { Link } from 'react-router-dom';
+import { Link, Navigate } from 'react-router-dom';
 import { useAuthStore } from '../store/authStore';
 import { UserPlus } from 'lucide-react';
+import { useSignUpsOpen } from '../hooks/useSignUpsOpen';
 import { registerSchema, RegisterForm } from '../utils/validation';
 import toast from 'react-hot-toast';
 
 export function RegisterPage() {
   const { register: registerUser } = useAuthStore();
+  const signUpsOpen = useSignUpsOpen();
   const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<RegisterForm>({
     resolver: zodResolver(registerSchema),
   });
@@ -15,6 +17,8 @@ export function RegisterPage() {
   const onSubmit = async (data: RegisterForm) => {
     try { await registerUser(data.email, data.password, data.full_name); } catch (err: any) { toast.error(err?.response?.data?.detail || 'Registration failed'); }
   };
+
+  if (signUpsOpen === false) return <Navigate to="/login" replace />;
 
   return (
     <div className="min-h-screen flex">

@@ -94,6 +94,7 @@ export const authApi = {
     api.post('/auth/login', { email, password }),
   register: (email: string, password: string, full_name: string) =>
     api.post('/auth/register', { email, password, full_name }),
+  signUpsOpen: () => api.get<{ open: boolean }>('/auth/sign-ups').then((r) => r.data.open),
   refresh: (refresh_token: string) =>
     api.post('/auth/refresh', { refresh_token }),
   getMe: () => api.get('/auth/me'),

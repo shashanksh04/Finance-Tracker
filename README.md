@@ -150,6 +150,7 @@ imports cleanly without a populated environment. Put overrides in a gitignored `
 | `ALGORITHM` | `HS256` | |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | `30` | Access token lifetime |
 | `REFRESH_TOKEN_EXPIRE_DAYS` | `7` | Refresh token lifetime |
+| `ALLOW_SIGN_UPS` | `false` | Lets anyone create an account. The first account can always be created |
 | `REDIS_URL` | `redis://:$REDIS_PASSWORD@localhost:6379/0` | Password comes from `REDIS_PASSWORD` |
 | `CELERY_BROKER_URL` | `redis://:$REDIS_PASSWORD@localhost:6379/1` | |
 | `CELERY_RESULT_BACKEND` | `redis://:$REDIS_PASSWORD@localhost:6379/2` | |

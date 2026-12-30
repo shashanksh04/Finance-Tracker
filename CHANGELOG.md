@@ -11,6 +11,9 @@ were never given release notes at the time; they are recorded here for the first
 
 ### Security
 
+- **New accounts are blocked by default.** Anyone who found the site could create one. Set
+  `ALLOW_SIGN_UPS=true` to allow it. Existing accounts keep working, and a new install can still create
+  its first account.
 - **Web server logs were public in the Docker image.** nginx wrote them into the folder it serves, so
   anyone could open `/nginx-access.log` and see visitors' IP addresses and page requests.
 - **`deploy.sh`** no longer serves uploaded files without a sign-in, uses a database password that is

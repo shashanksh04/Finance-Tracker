@@ -2,13 +2,13 @@
 
 Generated from the live OpenAPI schema, so it reflects what the application actually serves.
 
-**78 REST operations across 51 paths, plus 1 WebSocket** (`/ws`).
+**79 REST operations across 52 paths, plus 1 WebSocket** (`/ws`).
 
 Base URL in production: `https://finance.shashankakumar.com`
 
 ## Authentication
 
-All endpoints except `/api/health`, `/api/auth/register`, `/api/auth/login`, and
+All endpoints except `/api/health`, `/api/auth/sign-ups`, `/api/auth/register`, `/api/auth/login`, and
 `/api/auth/refresh` require `Authorization: Bearer <access_token>`.
 
 Access tokens live 30 minutes. Refresh tokens live 7 days and rotate on use; the old token is
@@ -123,6 +123,7 @@ documented in [ARCHITECTURE.md](ARCHITECTURE.md#cashflow-projection).
 | `PUT` | `/api/auth/profile` | UserResponse | — | — |
 | `POST` | `/api/auth/refresh` | TokenResponse | — | — |
 | `POST` | `/api/auth/register` | TokenResponse | — | — |
+| `GET` | `/api/auth/sign-ups` | SignUpStatus | — | — |
 | `GET` | `/api/bills/` |  | unpaid_only | array |
 | `POST` | `/api/bills/` | BillResponse | — | array |
 | `GET` | `/api/bills/{bill_id}` | BillResponse | — | — |

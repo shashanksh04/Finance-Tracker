@@ -6,7 +6,7 @@ from slowapi.util import get_remote_address
 from app.core.database import get_db
 from app.api.deps import get_current_user, security_scheme
 from app.models.user import User
-from app.schemas.auth import UserCreate, UserLogin, TokenResponse, TokenRefresh, UserResponse, ChangePassword, UpdateProfile
+from app.schemas.auth import UserCreate, UserLogin, TokenResponse, TokenRefresh, SignUpStatus, UserResponse, ChangePassword, UpdateProfile
 from app.services.auth_service import AuthService
 from app.core.security import decode_token, blacklist_token
 from app.core.config import settings
@@ -14,6 +14,11 @@ from app.core.config import settings
 limiter = Limiter(key_func=get_remote_address, default_limits=["1000/minute"])
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
+
+
+@router.get("/sign-ups", response_model=SignUpStatus)
+async def sign_ups(db: AsyncSession = Depends(get_db)):
+    return {"open": await AuthService(db).sign_ups_open()}
 
 
 @router.post("/register", response_model=TokenResponse)
