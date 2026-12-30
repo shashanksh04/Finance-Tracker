@@ -8,8 +8,9 @@ import { accountSchema, AccountForm } from '../utils/validation';
 import { PageHeader } from '../components/ui/PageHeader';
 import { Modal } from '../components/ui/Modal';
 import { LoadingSpinner } from '../components/ui/LoadingSpinner';
+import { PayAccountModal } from '../components/PayAccountModal';
 import { EmptyState } from '../components/ui/EmptyState';
-import { formatCurrency, getAccountTypeColor, cn } from '../utils/format';
+import { CURRENCIES, formatCurrency, getDefaultCurrency, getAccountTypeColor, cn } from '../utils/format';
 import toast from 'react-hot-toast';
 
 const accountIcons: Record<string, any> = { checking: Wallet, savings: PiggyBank, credit: CreditCard, investment: TrendingUp, cash: Building2 };
@@ -19,11 +20,12 @@ export function AccountsPage() {
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
   const [editing, setEditing] = useState<Account | null>(null);
+  const [paying, setPaying] = useState<Account | null>(null);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const { register, handleSubmit: formSubmit, reset, watch, formState: { errors } } = useForm<AccountForm>({
     resolver: zodResolver(accountSchema),
-    defaultValues: { name: '', type: 'checking', balance: 0, currency: 'USD', icon: '', color: '' },
+    defaultValues: { name: '', type: 'checking', balance: 0, currency: getDefaultCurrency(), icon: '', color: '' },
   });
 
   const load = useCallback(async () => {
@@ -37,7 +39,7 @@ export function AccountsPage() {
 
   useEffect(() => { load(); }, [load]);
 
-  const openCreate = () => { setEditing(null); reset({ name: '', type: 'checking', balance: 0, currency: 'USD', icon: '', color: '' }); setShowModal(true); };
+  const openCreate = () => { setEditing(null); reset({ name: '', type: 'checking', balance: 0, currency: getDefaultCurrency(), icon: '', color: '' }); setShowModal(true); };
   const openEdit = (a: Account) => { setEditing(a); reset({ name: a.name, type: a.type, balance: a.balance, currency: a.currency, icon: a.icon || '', color: a.color || '' }); setShowModal(true); };
 
   const onSubmit = async (data: AccountForm) => {
@@ -59,7 +61,7 @@ export function AccountsPage() {
   };
 
   const handleDelete = async (id: string) => {
-    if (!confirm('Delete this account? All transactions will be removed.')) return;
+    if (!confirm('Delete this account? Its transactions will be removed, except transfers to or from accounts you keep.')) return;
     try { await accountsApi.delete(id); toast.success('Account deleted'); load(); } catch (err: any) { toast.error(err?.response?.data?.detail || 'Failed to delete account'); }
   };
 
@@ -100,6 +102,7 @@ export function AccountsPage() {
                   <p className="text-2xl font-bold text-surface-900 dark:text-surface-100 mb-4">{formatCurrency(account.balance, account.currency)}</p>
                   <div className="flex items-center justify-between pt-3 border-t border-surface-100 dark:border-surface-700">
                     <div className="flex gap-2">
+                      {['credit', 'loan'].includes(account.type) && <button onClick={() => setPaying(account)} className="text-xs text-primary-600 dark:text-primary-400 hover:text-primary-700 dark:hover:text-primary-300 font-medium">{account.type === 'credit' ? 'Pay card' : 'Pay loan'}</button>}
                       <button onClick={() => openEdit(account)} className="text-xs text-primary-600 dark:text-primary-400 hover:text-primary-700 dark:hover:text-primary-300 font-medium">Edit</button>
                       <button onClick={() => handleDelete(account.id)} className="text-xs text-red-500 dark:text-red-400 hover:text-red-600 dark:text-red-400 font-medium">Delete</button>
                     </div>
@@ -118,6 +121,8 @@ export function AccountsPage() {
           )}
         </>
       )}
+
+      <PayAccountModal account={paying} onClose={() => setPaying(null)} onPaid={() => { setPaying(null); load(); }} />
 
       <Modal isOpen={showModal} onClose={() => setShowModal(false)} title={editing ? 'Edit Account' : 'New Account'}>
         <form onSubmit={formSubmit(onSubmit)} className="space-y-4">
@@ -151,7 +156,7 @@ export function AccountsPage() {
           <div>
             <label className="input-label">Currency</label>
             <select {...register('currency')} className="select-field">
-              {['USD', 'EUR', 'GBP', 'INR', 'JPY', 'CAD', 'AUD'].map((c) => <option key={c} value={c}>{c}</option>)}
+              {CURRENCIES.map(({ code }) => <option key={code} value={code}>{code}</option>)}
             </select>
           </div>
           <div className="flex justify-end gap-3 pt-2">

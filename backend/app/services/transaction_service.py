@@ -1,11 +1,12 @@
 import logging
 from decimal import Decimal
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, and_, desc, asc
+from sqlalchemy import select, func, or_, desc, asc
 from sqlalchemy.orm import joinedload
 from app.models.transaction import Transaction
 from app.models.account import Account
 from app.models.category import Category
+from app.services.ledger import balance_effects
 from app.services.ownership import require_owned_category
 from app.schemas.transaction import TransactionCreate, TransactionUpdate, TransactionFilterParams
 from fastapi import HTTPException, status
@@ -15,7 +16,7 @@ from datetime import datetime, timezone
 logger = logging.getLogger(__name__)
 
 # Optional fields where an explicit null in an update means "clear this".
-CLEARABLE_FIELDS = {"category_id", "merchant", "notes", "tags"}
+CLEARABLE_FIELDS = {"to_account_id", "category_id", "merchant", "notes", "tags"}
 
 
 def _escape_like(value: str) -> str:
@@ -33,16 +34,15 @@ class TransactionService:
         self.db = db
 
     async def create(self, user_id: str, data: TransactionCreate) -> Transaction:
-        if data.type == "transfer":
-            raise HTTPException(status_code=400, detail="Transfer requires source and target accounts - use transfer endpoint or create two transactions")
-        result = await self.db.execute(select(Account).where(Account.id == data.account_id, Account.user_id == user_id, Account.deleted_at.is_(None)).with_for_update())
-        account = result.scalar_one_or_none()
-        if not account:
-            raise HTTPException(status_code=404, detail="Account not found")
-        category_id = data.category_id or None
+        is_transfer = data.type == "transfer"
+        accounts = await self._lock_accounts(user_id, data.account_id, data.to_account_id if is_transfer else None)
+        self._require_live(accounts, data.account_id)
+        if is_transfer:
+            self._check_transfer(accounts, data.account_id, data.to_account_id)
+        category_id = None if is_transfer else data.category_id or None
         await require_owned_category(self.db, user_id, category_id)
         auto_rule_id = None
-        if not category_id:
+        if not category_id and not is_transfer:
             # 1. Try rule-based matching first (precise)
             from app.services.category_rule_service import CategoryRuleService
             rule_service = CategoryRuleService(self.db)
@@ -71,14 +71,14 @@ class TransactionService:
                     logger.exception("Auto-categorization failed; creating transaction uncategorized")
         txn_data = data.model_dump()
         txn_data["category_id"] = category_id
+        if is_transfer:
+            txn_data["merchant"] = None
+            txn_data["description"] = data.description.strip() or "Transfer"
+        else:
+            txn_data["to_account_id"] = None
         txn = Transaction(user_id=user_id, auto_rule_id=auto_rule_id, **txn_data)
         self.db.add(txn)
-        amount = _to_decimal(data.amount)
-        cur = _to_decimal(account.balance)
-        if data.type == "income":
-            account.balance = cur + amount
-        else:
-            account.balance = cur - amount
+        self._apply(accounts, balance_effects(txn))
         if auto_rule_id:
             from app.services.category_rule_service import CategoryRuleService
             await CategoryRuleService(self.db).record_hit(auto_rule_id)
@@ -86,10 +86,53 @@ class TransactionService:
         await self.db.refresh(txn)
         return await self._enrich(txn)
 
+    async def _lock_accounts(self, user_id: str, *account_ids: str | None) -> dict[str, Account]:
+        """Load the user's accounts for a balance change, keyed by id.
+
+        Scoped to the user so a change can never touch someone else's balance;
+        locked in id order so opposite moves cannot deadlock.
+        """
+        result = await self.db.execute(
+            select(Account)
+            .where(Account.id.in_({a for a in account_ids if a}), Account.user_id == user_id)
+            .order_by(Account.id)
+            .with_for_update()
+        )
+        return {a.id: a for a in result.scalars().all()}
+
+    @staticmethod
+    def _require_live(accounts: dict[str, Account], account_id: str) -> None:
+        account = accounts.get(account_id)
+        if account is None or account.deleted_at is not None:
+            raise HTTPException(status_code=404, detail="Account not found")
+
+    def _check_transfer(self, accounts: dict[str, Account], from_id: str, to_id: str | None, unchanged: bool = False) -> None:
+        """Validate a transfer's two sides. `unchanged` accounts may since have been deleted."""
+        if not to_id:
+            raise HTTPException(status_code=422, detail="Choose the account the money goes to")
+        if from_id == to_id:
+            raise HTTPException(status_code=422, detail="Choose two different accounts for a transfer")
+        if unchanged:
+            return
+        self._require_live(accounts, to_id)
+        source, target = accounts[from_id], accounts[to_id]
+        if source.currency != target.currency:
+            raise HTTPException(
+                status_code=422,
+                detail=f"{source.name} is in {source.currency} and {target.name} is in {target.currency}. "
+                "Transfers need the same currency; if one is wrong, edit that account.",
+            )
+
+    @staticmethod
+    def _apply(accounts: dict[str, Account], effects: dict[str, Decimal], sign: int = 1) -> None:
+        for account_id, change in effects.items():
+            if account := accounts.get(account_id):
+                account.balance = _to_decimal(account.balance) + sign * change
+
     async def get_filtered(self, user_id: str, filters: TransactionFilterParams) -> dict:
-        query = select(Transaction).options(joinedload(Transaction.account), joinedload(Transaction.category)).where(Transaction.user_id == user_id, Transaction.deleted_at.is_(None))
+        query = select(Transaction).options(joinedload(Transaction.account), joinedload(Transaction.to_account), joinedload(Transaction.category)).where(Transaction.user_id == user_id, Transaction.deleted_at.is_(None))
         if filters.account_id:
-            query = query.where(Transaction.account_id == filters.account_id)
+            query = query.where(or_(Transaction.account_id == filters.account_id, Transaction.to_account_id == filters.account_id))
         if filters.category_id:
             query = query.where(Transaction.category_id == filters.category_id)
         if filters.type:
@@ -141,6 +184,8 @@ class TransactionService:
             "id": txn.id,
             "account_id": txn.account_id,
             "account_name": getattr(txn, 'account', None) and getattr(txn.account, 'name', '') or '',
+            "to_account_id": txn.to_account_id,
+            "to_account_name": getattr(getattr(txn, 'to_account', None), 'name', None),
             "user_id": txn.user_id,
             "category_id": txn.category_id,
             "category_name": getattr(getattr(txn, 'category', None), 'name', None),
@@ -174,31 +219,31 @@ class TransactionService:
         txn = result.scalar_one_or_none()
         if not txn:
             raise HTTPException(status_code=404, detail="Transaction not found")
-        old_amount = _to_decimal(txn.amount)
+        old_effects = balance_effects(txn)
         old_type = txn.type
         old_account_id = txn.account_id
+        old_to_account_id = txn.to_account_id
         old_category_id = txn.category_id
-        if old_type == "transfer" or data.type == "transfer":
-            raise HTTPException(status_code=400, detail="Transfer type not supported for single-leg update - use dedicated transfer flow")
+        is_transfer = (data.type or old_type) == "transfer"
         new_account_id = data.account_id or old_account_id
-        # Scoped to the user so an update can never touch someone else's
-        # balance; locked in id order so opposite moves cannot deadlock.
-        res = await self.db.execute(
-            select(Account)
-            .where(Account.id.in_({old_account_id, new_account_id}), Account.user_id == user_id)
-            .order_by(Account.id)
-            .with_for_update()
+        new_to_account_id = (data.to_account_id or old_to_account_id) if is_transfer else None
+        accounts = await self._lock_accounts(
+            user_id, old_account_id, new_account_id, old_to_account_id, new_to_account_id
         )
-        accounts = {a.id: a for a in res.scalars().all()}
-        old_account = accounts.get(old_account_id)
-        new_account = accounts.get(new_account_id)
-        if new_account_id != old_account_id and (new_account is None or new_account.deleted_at is not None):
-            raise HTTPException(status_code=404, detail="Account not found")
+        if new_account_id != old_account_id:
+            self._require_live(accounts, new_account_id)
+        if is_transfer:
+            same = (new_account_id, new_to_account_id) == (old_account_id, old_to_account_id)
+            self._check_transfer(accounts, new_account_id, new_to_account_id, unchanged=same)
         await require_owned_category(self.db, user_id, data.category_id, current=old_category_id)
         for field, value in data.model_dump(exclude_unset=True).items():
             if value is not None or field in CLEARABLE_FIELDS:
                 setattr(txn, field, value)
-        if data.category_id is not None and data.category_id != old_category_id:
+        txn.to_account_id = new_to_account_id
+        if is_transfer:
+            # Not income or spending, so it has no category or merchant.
+            txn.category_id = txn.auto_rule_id = txn.merchant = None
+        elif data.category_id is not None and data.category_id != old_category_id:
             from app.services.category_rule_service import CategoryRuleService
             await CategoryRuleService(self.db).learn_from_correction(user_id, txn, old_category_id, data.category_id)
             # AI Learning Loop: Associate this merchant with this category.
@@ -208,13 +253,8 @@ class TransactionService:
                 await CategorizationService(self.db).learn_from_correction(user_id, txn.merchant, data.category_id)
             except Exception:
                 logger.exception("Categorization learning failed; update proceeding")
-        new_amount = _to_decimal(txn.amount)
-        # Reverse the old effect, then apply the new one. When the account is
-        # unchanged both lines act on the same object.
-        if old_account:
-            old_account.balance = _to_decimal(old_account.balance) + (old_amount if old_type == "expense" else -old_amount)
-        if new_account:
-            new_account.balance = _to_decimal(new_account.balance) + (new_amount if txn.type == "income" else -new_amount)
+        self._apply(accounts, old_effects, sign=-1)
+        self._apply(accounts, balance_effects(txn))
         await self.db.flush()
         await self.db.refresh(txn)
         return await self._enrich(txn)
@@ -226,14 +266,9 @@ class TransactionService:
         txn = result.scalar_one_or_none()
         if not txn:
             raise HTTPException(status_code=404, detail="Transaction not found")
-        if txn.type == "transfer":
-            raise HTTPException(status_code=400, detail="Transfer delete not supported - use dedicated transfer flow")
         txn.deleted_at = datetime.now(timezone.utc).replace(tzinfo=None)
-        res = await self.db.execute(select(Account).where(Account.id == txn.account_id, Account.user_id == user_id).with_for_update())
-        account = res.scalar_one_or_none()
-        if account:
-            amt = _to_decimal(txn.amount)
-            account.balance = _to_decimal(account.balance) + (amt if txn.type == "expense" else -amt)
+        accounts = await self._lock_accounts(user_id, txn.account_id, txn.to_account_id)
+        self._apply(accounts, balance_effects(txn), sign=-1)
         await self.db.flush()
         return True
 
@@ -243,6 +278,7 @@ class TransactionService:
 
     async def _enrich(self, txn: Transaction) -> dict:
         account_name = ""
+        to_account_name = None
         category_name = None
         category_icon = None
         category_color = None
@@ -253,6 +289,10 @@ class TransactionService:
             acct = self.db.identity_map.get((Account, txn.account_id)) or await self.db.get(Account, txn.account_id)
             if acct is not None:
                 account_name = acct.name or ""
+        if txn.to_account_id:
+            to_acct = self.db.identity_map.get((Account, txn.to_account_id)) or await self.db.get(Account, txn.to_account_id)
+            if to_acct is not None:
+                to_account_name = to_acct.name
         if txn.category_id:
             cat = self.db.identity_map.get((Category, txn.category_id)) or await self.db.get(Category, txn.category_id)
             if cat is not None:
@@ -263,6 +303,8 @@ class TransactionService:
             "id": txn.id,
             "account_id": txn.account_id,
             "account_name": account_name,
+            "to_account_id": txn.to_account_id,
+            "to_account_name": to_account_name,
             "user_id": txn.user_id,
             "category_id": txn.category_id,
             "auto_rule_id": txn.auto_rule_id,

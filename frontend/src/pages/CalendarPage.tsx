@@ -6,6 +6,7 @@ import { LoadingSpinner } from '../components/ui/LoadingSpinner';
 import { PageHeader } from '../components/ui/PageHeader';
 import { Modal } from '../components/ui/Modal';
 import { formatCurrency, formatDate, cn } from '../utils/format';
+import { amountStyle } from '../utils/transactions';
 import toast from 'react-hot-toast';
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -130,10 +131,10 @@ export function CalendarPage() {
                   <div key={t.id} className="flex items-center justify-between py-2 border-b border-surface-100 dark:border-surface-700 last:border-0">
                     <div>
                       <p className="text-sm font-medium text-surface-900 dark:text-surface-100">{t.description || 'Transaction'}</p>
-                      <p className="text-xs text-surface-500 dark:text-surface-400">{t.category_name || t.account_name}</p>
+                      <p className="text-xs text-surface-500 dark:text-surface-400">{t.type === 'transfer' ? `${t.account_name} → ${t.to_account_name || 'Unknown'}` : t.category_name || t.account_name}</p>
                     </div>
-                    <span className={cn('text-sm font-semibold', t.type === 'income' ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400')}>
-                      {t.type === 'income' ? '+' : '-'}{formatCurrency(t.amount)}
+                    <span className={cn('text-sm font-semibold', amountStyle(t).className)}>
+                      {amountStyle(t).sign}{formatCurrency(t.amount)}
                     </span>
                   </div>
                 ))}

@@ -11,8 +11,9 @@ import { PageHeader } from '../components/ui/PageHeader';
 import { DataTable } from '../components/ui/DataTable';
 import { Modal } from '../components/ui/Modal';
 import { LoadingSpinner } from '../components/ui/LoadingSpinner';
-import { formatCurrency, formatDate, cn, getErrorMessage } from '../utils/format';
-import { withCurrentCategory } from '../utils/categories';
+import { formatCurrency, formatDate, cn, getErrorMessage, todayISO } from '../utils/format';
+import { withCurrentAccount, withCurrentCategory } from '../utils/formOptions';
+import { amountStyle } from '../utils/transactions';
 import toast from 'react-hot-toast';
 
 export function TransactionsPage() {
@@ -27,9 +28,10 @@ export function TransactionsPage() {
   const [filters, setFilters] = useState({ search: searchParams.get('search') || '', type: '', account_id: '' });
   const { register, handleSubmit: formSubmit, reset, setValue, watch: watchForm, formState: { errors } } = useForm<TransactionForm>({
     resolver: zodResolver(transactionSchema),
-    defaultValues: { account_id: '', category_id: '', amount: 0, type: 'expense', description: '', merchant: '', date: new Date().toISOString().split('T')[0] },
+    defaultValues: { account_id: '', to_account_id: '', category_id: '', amount: 0, type: 'expense', description: '', merchant: '', date: todayISO() },
   });
   const txnType = watchForm('type');
+  const isTransfer = txnType === 'transfer';
   const [ocrScan, setOcrScan] = useState<{ amount: number; description: string; merchant: string; date: string; account_id: string; category_id: string } | null>(null);
   const [scanning, setScanning] = useState(false);
   const [showImport, setShowImport] = useState(false);
@@ -55,8 +57,8 @@ export function TransactionsPage() {
     return () => abort.abort();
   }, []);
 
-  const openCreate = () => { setEditing(null); reset({ account_id: accounts[0]?.id || '', category_id: '', amount: 0, type: 'expense', description: '', merchant: '', date: new Date().toISOString().split('T')[0] }); setShowModal(true); };
-  const openEdit = (txn: Transaction) => { setEditing(txn); reset({ account_id: txn.account_id, category_id: txn.category_id || '', amount: txn.amount, type: txn.type as 'income' | 'expense', description: txn.description, merchant: txn.merchant || '', date: txn.date }); setShowModal(true); };
+  const openCreate = () => { setEditing(null); reset({ account_id: accounts[0]?.id || '', to_account_id: '', category_id: '', amount: 0, type: 'expense', description: '', merchant: '', date: todayISO() }); setShowModal(true); };
+  const openEdit = (txn: Transaction) => { setEditing(txn); reset({ account_id: txn.account_id, to_account_id: txn.to_account_id || '', category_id: txn.category_id || '', amount: txn.amount, type: txn.type, description: txn.description, merchant: txn.merchant || '', date: txn.date }); setShowModal(true); };
 
   const onSubmit = async (data: TransactionForm) => {
     try {
@@ -93,7 +95,7 @@ export function TransactionsPage() {
           amount: data.extracted_amount || 0,
           description: data.extracted_merchant || 'Bill payment',
           merchant: data.extracted_merchant || '',
-          date: data.extracted_due_date || new Date().toISOString().split('T')[0],
+          date: data.extracted_due_date || todayISO(),
           account_id: accounts[0]?.id || '',
           category_id: '',
         });
@@ -130,13 +132,12 @@ export function TransactionsPage() {
     { key: 'description', header: 'Description', render: (t: Transaction) => (
       <div><p className="font-medium text-surface-900 dark:text-surface-100">{t.description || 'No description'}</p>{t.merchant && <p className="text-xs text-surface-500 dark:text-surface-400">{t.merchant}</p>}</div>
     )},
-    { key: 'category', header: 'Category', render: (t: Transaction) => t.category_name ? <span className="badge-neutral">{t.category_name}</span> : <span className="text-surface-400 dark:text-surface-500 text-xs">Uncategorized</span> },
-    { key: 'account', header: 'Account', render: (t: Transaction) => <span className="text-sm text-surface-600 dark:text-surface-400">{t.account_name}</span> },
-    { key: 'amount', header: 'Amount', render: (t: Transaction) => (
-      <span className={cn('text-sm font-semibold', t.type === 'income' ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400')}>
-        {t.type === 'income' ? '+' : '-'}{formatCurrency(t.amount)}
-      </span>
-    )},
+    { key: 'category', header: 'Category', render: (t: Transaction) => t.type === 'transfer' ? <span className="badge-neutral">Transfer</span> : t.category_name ? <span className="badge-neutral">{t.category_name}</span> : <span className="text-surface-400 dark:text-surface-500 text-xs">Uncategorized</span> },
+    { key: 'account', header: 'Account', render: (t: Transaction) => <span className="text-sm text-surface-600 dark:text-surface-400">{t.type === 'transfer' ? `${t.account_name} → ${t.to_account_name || 'Unknown'}` : t.account_name}</span> },
+    { key: 'amount', header: 'Amount', render: (t: Transaction) => {
+      const { sign, className } = amountStyle(t, filters.account_id);
+      return <span className={cn('text-sm font-semibold', className)}>{sign}{formatCurrency(t.amount)}</span>;
+    } },
     { key: 'actions', header: '', render: (t: Transaction) => (
       <div className="flex items-center gap-1">
         <button onClick={() => openEdit(t)} className="p-1.5 hover:bg-surface-100 dark:hover:bg-surface-800 rounded-lg"><Edit3 className="w-4 h-4 text-surface-400 dark:text-surface-500" /></button>
@@ -147,7 +148,7 @@ export function TransactionsPage() {
 
   return (
     <section className="page-container">
-      <PageHeader title="Transactions" subtitle="Manage your income and expenses"
+      <PageHeader title="Transactions" subtitle="Manage your income, expenses and transfers"
         action={<div className="flex items-center gap-2">
           <button onClick={() => setShowImport(true)} className="btn-secondary"><Download className="w-4 h-4" /> Import</button>
           <label className="btn-secondary cursor-pointer">
@@ -165,7 +166,7 @@ export function TransactionsPage() {
         </div>
         <div className="flex gap-3">
           <select value={filters.type} onChange={(e) => { setFilters({ ...filters, type: e.target.value }); setPage(1); }} className="select-field flex-1 sm:w-32">
-            <option value="">All</option><option value="income">Income</option><option value="expense">Expense</option>
+            <option value="">All</option><option value="income">Income</option><option value="expense">Expense</option><option value="transfer">Transfer</option>
           </select>
           <select value={filters.account_id} onChange={(e) => { setFilters({ ...filters, account_id: e.target.value }); setPage(1); }} className="select-field flex-1 sm:w-40">
             <option value="">All Accounts</option>
@@ -187,6 +188,8 @@ export function TransactionsPage() {
                   className={`flex-1 py-2 text-sm font-medium transition-colors ${txnType === 'income' ? 'bg-emerald-500 text-white' : 'bg-transparent text-surface-600 dark:text-surface-400'}`}>Income</button>
                 <button type="button" onClick={() => { setValue('type', 'expense'); setValue('category_id', ''); }}
                   className={`flex-1 py-2 text-sm font-medium transition-colors ${txnType === 'expense' ? 'bg-red-500 text-white' : 'bg-transparent text-surface-600 dark:text-surface-400'}`}>Expense</button>
+                <button type="button" onClick={() => { setValue('type', 'transfer'); setValue('category_id', ''); }}
+                  className={`flex-1 py-2 text-sm font-medium transition-colors ${txnType === 'transfer' ? 'bg-primary-500 text-white' : 'bg-transparent text-surface-600 dark:text-surface-400'}`}>Transfer</button>
               </div>
             </div>
             <div>
@@ -197,14 +200,21 @@ export function TransactionsPage() {
             </div>
           </div>
           <div>
-            <label className="input-label">Account</label>
+            <label className="input-label">{isTransfer ? 'From' : 'Account'}</label>
             <select {...register('account_id')} className="select-field">
               <option value="">Select account</option>
-              {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+              {withCurrentAccount(accounts, editing?.account_id, editing?.account_name).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
             </select>
             {errors.account_id && <p className="text-xs text-red-500 mt-1">{errors.account_id.message}</p>}
           </div>
-          <div>
+          {isTransfer ? <div>
+            <label className="input-label">To</label>
+            <select {...register('to_account_id')} className="select-field">
+              <option value="">Select account</option>
+              {withCurrentAccount(accounts, editing?.to_account_id, editing?.to_account_name).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+            </select>
+            {errors.to_account_id && <p className="text-xs text-red-500 mt-1">{errors.to_account_id.message}</p>}
+          </div> : <div>
             <label className="input-label">Category</label>
             <select {...register('category_id')} className="select-field">
               <option value="">No category</option>
@@ -212,18 +222,18 @@ export function TransactionsPage() {
                 <option key={c.id} value={c.id}>{c.icon || ''} {c.name}</option>
               ))}
             </select>
-          </div>
+          </div>}
           <div>
             <label className="input-label">Description</label>
             <input type="text" {...register('description')}
-              className="input-field" placeholder="Groceries, Salary, etc." />
+              className="input-field" placeholder={isTransfer ? 'Savings, card payment, etc.' : 'Groceries, Salary, etc.'} />
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
+            {!isTransfer && <div>
               <label className="input-label">Merchant</label>
               <input type="text" {...register('merchant')}
                 className="input-field" placeholder="Store name" />
-            </div>
+            </div>}
             <div>
               <label className="input-label">Date</label>
               <input type="date" {...register('date')}

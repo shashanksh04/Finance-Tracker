@@ -88,6 +88,7 @@ def _fake_txn(**overrides):
     attrs = {
         "id": "txn-1",
         "account_id": "acct-1",
+        "to_account_id": None,
         "user_id": "user-1",
         "category_id": "cat-1",
         "auto_rule_id": None,

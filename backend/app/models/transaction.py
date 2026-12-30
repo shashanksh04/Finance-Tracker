@@ -15,6 +15,8 @@ class Transaction(Base):
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     account_id = Column(String(36), ForeignKey("accounts.id"), nullable=False)
+    # Where a transfer's money went; account_id is where it came from.
+    to_account_id = Column(String(36), ForeignKey("accounts.id"), nullable=True)
     user_id = Column(String(36), ForeignKey("users.id"), nullable=False)
     category_id = Column(String(36), ForeignKey("categories.id"), nullable=True)
     amount = Column(Numeric(14, 2), nullable=False)
@@ -34,7 +36,8 @@ class Transaction(Base):
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 
-    account = relationship("Account", back_populates="transactions")
+    account = relationship("Account", back_populates="transactions", foreign_keys=[account_id])
+    to_account = relationship("Account", foreign_keys=[to_account_id])
     user = relationship("User", back_populates="transactions")
     category = relationship("Category", back_populates="transactions")
     recurring = relationship("RecurringTransaction", back_populates="transactions")

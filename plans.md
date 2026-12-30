@@ -3,6 +3,10 @@
 > Status: SAVED, NOT YET EXECUTED. Line citations re-verified against the code on 2026-09-28
 > (v1.1.0); the analysis service has shifted since this was written.
 
+> **Update, 2026-12-29:** transfers and card payments (`to_account_id`, Pay card) are built. Money
+> owed stays a **negative** balance, so ignore the positive-balance model and data conversion
+> below. Still open: statements, due dates, minimum payments and credit limits.
+
 ## Problem (confirmed from code)
 - `Account.balance` is a single signed total, and **every** account uses the same sign rule:
   `income -> +`, `expense -> -` (`backend/app/services/transaction_service.py:55`, and the

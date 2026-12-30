@@ -11,6 +11,7 @@ def _blank_to_none(value):
 
 class TransactionCreate(BaseModel):
     account_id: str
+    to_account_id: Optional[str] = None  # transfers only
     category_id: Optional[str] = None
     amount: float = Field(..., gt=0)
     type: str = Field(..., pattern="^(income|expense|transfer)$")
@@ -21,13 +22,14 @@ class TransactionCreate(BaseModel):
     tags: Optional[List[str]] = None
     is_split: bool = False
 
-    @field_validator("category_id", "merchant", "notes", mode="before")
+    @field_validator("to_account_id", "category_id", "merchant", "notes", mode="before")
     @classmethod
     def _empty_strings_to_none(cls, v):
         return _blank_to_none(v)
 
 class TransactionUpdate(BaseModel):
     account_id: Optional[str] = None
+    to_account_id: Optional[str] = None
     category_id: Optional[str] = None
     amount: Optional[float] = Field(default=None, gt=0)
     type: Optional[str] = Field(default=None, pattern="^(income|expense|transfer)$")
@@ -37,7 +39,7 @@ class TransactionUpdate(BaseModel):
     notes: Optional[str] = Field(default=None, max_length=2000)
     tags: Optional[List[str]] = None
 
-    @field_validator("account_id", "category_id", "merchant", "notes", mode="before")
+    @field_validator("account_id", "to_account_id", "category_id", "merchant", "notes", mode="before")
     @classmethod
     def _empty_strings_to_none(cls, v):
         return _blank_to_none(v)
@@ -46,6 +48,8 @@ class TransactionResponse(BaseModel):
     id: str
     account_id: str
     account_name: str = ""
+    to_account_id: Optional[str] = None
+    to_account_name: Optional[str] = None
     user_id: str
     category_id: Optional[str] = None
     auto_rule_id: Optional[str] = None

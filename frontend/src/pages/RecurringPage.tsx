@@ -9,7 +9,7 @@ import { PageHeader } from '../components/ui/PageHeader';
 import { Modal } from '../components/ui/Modal';
 import { LoadingSpinner } from '../components/ui/LoadingSpinner';
 import { EmptyState } from '../components/ui/EmptyState';
-import { formatCurrency, formatDate, cn } from '../utils/format';
+import { formatCurrency, formatDate, cn, todayISO } from '../utils/format';
 import toast from 'react-hot-toast';
 
 export function RecurringPage() {
@@ -23,7 +23,7 @@ export function RecurringPage() {
     resolver: zodResolver(recurringSchema),
     defaultValues: {
       account_id: '', category_id: '', amount: 0, type: 'expense', description: '',
-      merchant: '', frequency: 'monthly', interval_value: 1, next_date: new Date().toISOString().split('T')[0], end_date: ''
+      merchant: '', frequency: 'monthly', interval_value: 1, next_date: todayISO(), end_date: ''
     },
   });
 
@@ -44,7 +44,7 @@ export function RecurringPage() {
     reset({
       account_id: accounts[0]?.id || '', category_id: '', amount: 0, type: 'expense',
       description: '', merchant: '', frequency: 'monthly', interval_value: 1,
-      next_date: new Date().toISOString().split('T')[0], end_date: ''
+      next_date: todayISO(), end_date: ''
     });
     setShowModal(true);
   };

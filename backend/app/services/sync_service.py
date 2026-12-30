@@ -15,6 +15,7 @@ from app.models.goal import Goal
 from app.models.alert import Alert, AlertPreference
 from app.models.bill import Bill
 from app.models.memory import FinancialMemory
+from app.services.ledger import balance_effects
 
 SYNC_TABLES = [
     "accounts",
@@ -53,7 +54,7 @@ SYNC_WRITABLE_FIELDS: dict[str, set[str]] = {
     "accounts": {"name", "type", "icon", "color", "currency", "is_archived"},
     "categories": {"name", "icon", "color", "type", "parent_id", "sort_order"},
     "category_rules": {"category_id", "contains_keyword", "merchant_name", "min_amount", "max_amount", "priority", "is_active"},
-    "transactions": {"account_id", "category_id", "amount", "type", "description", "merchant", "date", "is_recurring", "recurring_id", "bill_id", "notes", "tags", "is_split", "parent_split_id"},
+    "transactions": {"account_id", "to_account_id", "category_id", "amount", "type", "description", "merchant", "date", "is_recurring", "recurring_id", "bill_id", "notes", "tags", "is_split", "parent_split_id"},
     "budgets": {"category_id", "amount", "period", "start_date", "end_date", "is_active", "rollover"},
     "recurring_transactions": {"account_id", "category_id", "amount", "type", "description", "merchant", "frequency", "interval_value", "next_date", "end_date", "is_active"},
     "goals": {"name", "target_amount", "current_amount", "deadline", "category_id", "icon", "color", "status", "monthly_contribution", "notes"},
@@ -66,6 +67,7 @@ SYNC_WRITABLE_FIELDS: dict[str, set[str]] = {
 # Client-writable columns that point at another of the user's records.
 REFERENCES = {
     "account_id": (Account, "Account"),
+    "to_account_id": (Account, "Account"),
     "category_id": (Category, "Category"),
     "parent_id": (Category, "Parent category"),
     "recurring_id": (RecurringTransaction, "Recurring transaction"),
@@ -133,17 +135,29 @@ def _check_transaction(values: dict, current: Optional[Transaction] = None) -> N
         if not amount.is_finite() or amount <= 0:
             raise HTTPException(status_code=422, detail="Transaction amount must be greater than 0")
         values["amount"] = amount
-    if "type" in values and values["type"] not in ("income", "expense"):
-        if current is None or values["type"] != current.type:
-            raise HTTPException(status_code=422, detail="Transaction type must be income or expense")
+    if "type" in values and values["type"] not in ("income", "expense", "transfer"):
+        raise HTTPException(status_code=422, detail="Transaction type must be income, expense or transfer")
+
+    def merged(name: str) -> Any:
+        return values[name] if name in values else getattr(current, name, None)
+
+    if merged("type") != "transfer":
+        values["to_account_id"] = None
+        return
+    values["category_id"] = None
+    to_account_id = merged("to_account_id")
+    if to_account_id is None and current is not None and current.type == "transfer" and current.to_account_id is None:
+        return  # an old row from before transfers had a destination
+    if to_account_id is None or to_account_id == merged("account_id"):
+        raise HTTPException(status_code=422, detail="A transfer needs two different accounts")
 
 
-def _balance_effect(txn: Transaction) -> Decimal:
-    """How much a transaction currently contributes to its account's balance."""
-    if txn.deleted_at or txn.type not in ("income", "expense"):
-        return Decimal(0)
-    amount = Decimal(str(txn.amount or 0))
-    return amount if txn.type == "income" else -amount
+def _count_effects(balance_changes: dict[str, Decimal], txn: Transaction, sign: int = 1) -> None:
+    """Add what a live transaction contributes to each account's balance."""
+    if txn.deleted_at:
+        return
+    for account_id, change in balance_effects(txn).items():
+        balance_changes[account_id] += sign * change
 
 
 class SyncService:
@@ -250,7 +264,7 @@ class SyncService:
                 obj = model(**filtered)
                 self.db.add(obj)
                 if model is Transaction:
-                    balance_changes[obj.account_id] += _balance_effect(obj)
+                    _count_effects(balance_changes, obj)
                 created_count += 1
 
             for record_data in operations.get("updated", []):
@@ -275,7 +289,7 @@ class SyncService:
                     obj = model(**filtered)
                     self.db.add(obj)
                     if model is Transaction:
-                        balance_changes[obj.account_id] += _balance_effect(obj)
+                        _count_effects(balance_changes, obj)
                     created_count += 1
                 else:
                     client_updated = record_data.get("updated_at")
@@ -286,11 +300,11 @@ class SyncService:
                         values = _writable_values(model, record_data, writable)
                         if model is Transaction:
                             _check_transaction(values, obj)
-                            balance_changes[obj.account_id] -= _balance_effect(obj)
+                            _count_effects(balance_changes, obj, sign=-1)
                         for field, value in values.items():
                             setattr(obj, field, value)
                         if model is Transaction:
-                            balance_changes[obj.account_id] += _balance_effect(obj)
+                            _count_effects(balance_changes, obj)
                         obj.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
                         updated_count += 1
 
@@ -304,7 +318,7 @@ class SyncService:
                 obj = existing.scalar_one_or_none()
                 if obj and not obj.deleted_at:
                     if model is Transaction:
-                        balance_changes[obj.account_id] -= _balance_effect(obj)
+                        _count_effects(balance_changes, obj, sign=-1)
                     obj.deleted_at = datetime.now(timezone.utc).replace(tzinfo=None)
                     deleted_count += 1
 

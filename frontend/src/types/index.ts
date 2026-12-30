@@ -24,7 +24,7 @@ export interface AdminStats {
 export interface Account {
   id: string;
   name: string;
-  type: 'checking' | 'savings' | 'credit' | 'investment' | 'cash';
+  type: 'checking' | 'savings' | 'credit' | 'investment' | 'cash' | 'loan' | 'other';
   balance: number;
   currency: string;
   icon?: string;
@@ -68,6 +68,9 @@ export interface Transaction {
   id: string;
   account_id: string;
   account_name: string;
+  /** Where a transfer's money went; account_id is where it came from. */
+  to_account_id?: string | null;
+  to_account_name?: string | null;
   category_id?: string;
   category_name?: string;
   category_icon?: string;
@@ -87,6 +90,7 @@ export interface Transaction {
 // Payload accepted by the "create" endpoint. Mirrors backend TransactionCreate.
 export interface TransactionCreate {
   account_id: string;
+  to_account_id?: string | null;
   category_id?: string | null;
   auto_rule_id?: string | null;
   amount: number;
@@ -221,7 +225,7 @@ export interface DashboardSummary {
   monthly_expenses: number;
   net_worth_change: number;
   budget_health: { category: string; budgeted: number; spent: number; percentage: number }[];
-  recent_transactions: { id: string; description: string; amount: number; type: string; date: string }[];
+  recent_transactions: { id: string; description: string; amount: number; type: Transaction['type']; date: string }[];
   upcoming_bills: { id: string; name: string; amount: number; due_date: string }[];
   alerts: { id: string; type: string; title: string; severity: string; message: string; created_at: string }[];
   goal_progress: { id: string; name: string; progress: number }[];

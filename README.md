@@ -52,7 +52,7 @@ service probes PaddleOCR in a subprocess and falls back to EasyOCR. See
 - Recurring transactions (daily, weekly, biweekly, monthly, quarterly, yearly; interval and
   optional end date) auto-generated hourly by Celery
 - Bills with due date, paid state, notes, and receipt upload + OCR
-- Transfer support is **not** implemented — see [Limitations](docs/LIMITATIONS.md)
+- Transfers between your own accounts, including card and loan payments
 
 **Analysis**
 - Dashboard summary: balance, income, expenses, net-worth change

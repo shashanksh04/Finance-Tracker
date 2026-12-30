@@ -9,8 +9,8 @@ import { PageHeader } from '../components/ui/PageHeader';
 import { Modal } from '../components/ui/Modal';
 import { LoadingSpinner } from '../components/ui/LoadingSpinner';
 import { EmptyState } from '../components/ui/EmptyState';
-import { formatCurrency, cn } from '../utils/format';
-import { withCurrentCategory } from '../utils/categories';
+import { formatCurrency, cn, todayISO } from '../utils/format';
+import { withCurrentCategory } from '../utils/formOptions';
 import toast from 'react-hot-toast';
 
 export function BudgetsPage() {
@@ -23,7 +23,7 @@ export function BudgetsPage() {
   const [totalPages, setTotalPages] = useState(1);
   const { register, handleSubmit: formSubmit, reset, formState: { errors } } = useForm<BudgetForm>({
     resolver: zodResolver(budgetSchema),
-    defaultValues: { category_id: '', amount: 0, period: 'monthly', start_date: new Date().toISOString().split('T')[0], end_date: '', rollover: false },
+    defaultValues: { category_id: '', amount: 0, period: 'monthly', start_date: todayISO(), end_date: '', rollover: false },
   });
 
   const load = useCallback(async () => {
@@ -39,7 +39,7 @@ export function BudgetsPage() {
 
   useEffect(() => { load(); }, [load]);
 
-  const openCreate = () => { setEditing(null); reset({ category_id: '', amount: 0, period: 'monthly', start_date: new Date().toISOString().split('T')[0], end_date: '', rollover: false }); setShowModal(true); };
+  const openCreate = () => { setEditing(null); reset({ category_id: '', amount: 0, period: 'monthly', start_date: todayISO(), end_date: '', rollover: false }); setShowModal(true); };
   const openEdit = (b: Budget) => { setEditing(b); reset({ category_id: b.category_id || '', amount: b.amount, period: b.period, start_date: b.start_date, end_date: b.end_date || '', rollover: b.rollover }); setShowModal(true); };
 
   const onSubmit = async (data: BudgetForm) => {

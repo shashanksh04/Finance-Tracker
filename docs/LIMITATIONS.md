@@ -75,8 +75,9 @@ transaction, recurring, goal, alert, memory, and auth schemas.
 
 ## 4. Not implemented
 
-- **Account transfers.** Rejected with 400 on create, update, and delete. `plans.md` describes
-  the intended design; no code exists. This is the most requested missing feature.
+- **Transfer extras.** Transfers work between two accounts in the same currency. There are no
+  recurring or imported transfers, no exchange rates, and no card statements, due dates, minimum
+  payments or credit limits (`plans.md` describes the statement design).
 - **Weekly budget period.** The endpoint accepts `weekly` and the UI offers it, but until v1.1.0
   it raised `NameError: name 'timedelta' is not defined`. **Fixed in v1.1.0.** No production user
   has a weekly budget, so the fix is unexercised against real data.

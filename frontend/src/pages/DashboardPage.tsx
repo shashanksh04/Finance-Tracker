@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { Wallet, TrendingUp, TrendingDown, PiggyBank, Target, ArrowUpRight, DollarSign, Bell, Plus } from 'lucide-react';
+import { Wallet, TrendingUp, TrendingDown, ArrowLeftRight, PiggyBank, Target, ArrowUpRight, DollarSign, Bell, Plus } from 'lucide-react';
 import { analysisApi, transactionsApi, accountsApi, categoriesApi, toList } from '../services/api';
 import { DashboardSummary, Account, Category } from '../types';
 import { transactionSchema, TransactionForm } from '../utils/validation';
@@ -10,9 +10,10 @@ import { StatCard } from '../components/ui/StatCard';
 import { Modal } from '../components/ui/Modal';
 import { LoadingSpinner } from '../components/ui/LoadingSpinner';
 import { PageHeader } from '../components/ui/PageHeader';
-import { formatCurrency, formatDate, cn, savingsNote } from '../utils/format';
+import { formatCurrency, formatDate, cn, savingsNote, todayISO } from '../utils/format';
 import { useThemeStore } from '../store/themeStore';
 import { useWebSocket } from '../hooks/useWebSocket';
+import { amountStyle } from '../utils/transactions';
 import toast from 'react-hot-toast';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
 
@@ -24,7 +25,7 @@ export function DashboardPage() {
   const [categories, setCategories] = useState<Category[]>([]);
   const { register, handleSubmit: formSubmit, reset, setValue, watch: watchForm, formState: { errors } } = useForm<TransactionForm>({
     resolver: zodResolver(transactionSchema),
-    defaultValues: { account_id: '', category_id: '', amount: 0, type: 'expense', description: '', merchant: '', date: new Date().toISOString().split('T')[0] },
+    defaultValues: { account_id: '', category_id: '', amount: 0, type: 'expense', description: '', merchant: '', date: todayISO() },
   });
   const txnType = watchForm('type');
   const navigate = useNavigate();
@@ -170,16 +171,16 @@ export function DashboardPage() {
             {data.recent_transactions.slice(0, 5).map((txn) => (
               <div key={txn.id} className="flex items-center justify-between py-2 border-b border-surface-100 dark:border-surface-700 last:border-0">
                 <div className="flex items-center gap-3">
-                  <div className={cn('w-8 h-8 rounded-lg flex items-center justify-center', txn.type === 'income' ? 'bg-emerald-50 dark:bg-emerald-900/30' : 'bg-red-50 dark:bg-red-900/30')}>
-                    {txn.type === 'income' ? <TrendingUp className="w-4 h-4 text-emerald-600 dark:text-emerald-400" /> : <TrendingDown className="w-4 h-4 text-red-600 dark:text-red-400" />}
+                  <div className={cn('w-8 h-8 rounded-lg flex items-center justify-center', txn.type === 'income' ? 'bg-emerald-50 dark:bg-emerald-900/30' : txn.type === 'transfer' ? 'bg-surface-100 dark:bg-surface-800' : 'bg-red-50 dark:bg-red-900/30')}>
+                    {txn.type === 'income' ? <TrendingUp className="w-4 h-4 text-emerald-600 dark:text-emerald-400" /> : txn.type === 'transfer' ? <ArrowLeftRight className="w-4 h-4 text-surface-500 dark:text-surface-400" /> : <TrendingDown className="w-4 h-4 text-red-600 dark:text-red-400" />}
                   </div>
                   <div>
                     <p className="text-sm font-medium text-surface-900 dark:text-surface-100">{txn.description || 'Transaction'}</p>
                     <p className="text-xs text-surface-500 dark:text-surface-400">{formatDate(txn.date)}</p>
                   </div>
                 </div>
-                <span className={cn('text-sm font-semibold', txn.type === 'income' ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400')}>
-                  {txn.type === 'income' ? '+' : '-'}{formatCurrency(txn.amount)}
+                <span className={cn('text-sm font-semibold', amountStyle(txn).className)}>
+                  {amountStyle(txn).sign}{formatCurrency(txn.amount)}
                 </span>
               </div>
             ))}

@@ -22,5 +22,5 @@ class Account(Base):
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 
     user = relationship("User", back_populates="accounts")
-    transactions = relationship("Transaction", back_populates="account")
+    transactions = relationship("Transaction", back_populates="account", foreign_keys="Transaction.account_id")
     recurring_transactions = relationship("RecurringTransaction", back_populates="account")

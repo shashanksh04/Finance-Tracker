@@ -9,8 +9,19 @@ were never given release notes at the time; they are recorded here for the first
 
 ## [Unreleased]
 
+### Added
+
+- **Transfers** — move money between two of your accounts from the transaction form, or with
+  **Pay card** / **Pay loan** on the Accounts page. A transfer is one record with a source and a
+  destination, so it never counts as income or spending. Both accounts must use the same currency.
+  An existing expense can be turned into a transfer. Adds `transactions.to_account_id` (migration
+  `b8d9e0f1a2b3`).
+
 ### Fixed
 
+- **Default dates** — forms, and the date a bill is marked paid, use your local day rather than the
+  UTC one. A bill due today is "Due soon" instead of "Overdue".
+- **New account currency** — the form starts with your own currency instead of USD.
 - **Account ownership** — editing a transaction, creating or editing a recurring item, importing
   with a default account, and sync push now reject accounts that belong to another user. Recurring
   items that already point at such an account are paused instead of posted.

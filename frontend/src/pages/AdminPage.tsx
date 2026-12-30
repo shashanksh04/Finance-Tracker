@@ -3,6 +3,7 @@ import { adminApi } from '../services/api';
 import { AdminStats } from '../types';
 import { PageHeader } from '../components/ui/PageHeader';
 import { Users, LogIn, Calendar } from 'lucide-react';
+import { formatDate } from '../utils/format';
 
 export function AdminPage() {
   const [stats, setStats] = useState<AdminStats | null>(null);
@@ -83,7 +84,7 @@ export function AdminPage() {
                 style={{ height: `${(day.count / maxCount) * 100}%`, minHeight: day.count > 0 ? '4px' : '2px' }}
               />
               <span className="text-[10px] text-surface-400 truncate w-full text-center">
-                {new Date(day.date).toLocaleDateString('en-IN', { weekday: 'short' })}
+                {formatDate(day.date, 'EEE')}
               </span>
             </div>
           ))}

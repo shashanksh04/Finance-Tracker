@@ -118,7 +118,8 @@
 | `account_service.py` | wrapped `{items,total,page1} max(1)` `delete` bulk soft `deleted+updated` where `deleted is None` `summary` 3 sums `deleted` |
 | `category_service.py` | CRUD `deleted_at sort_order` wrapped |
 | `category_rule_service.py` | `match` `deleted_at` `record_hit +0.05 max1` `learn_from_correction -0.15 disable <0.2` new merchant/first-word 0.6 |
-| `transaction_service.py` | `create FOR UPDATE Decimal +income/-else record_hit` `get_filtered joinedload VALID_SORT _escape_like` enrich cached relation `update` single lock same-account `refund+charge` `delete` soft refund `FOR UPDATE` |
+| `transaction_service.py` | `create FOR UPDATE Decimal +income/-else record_hit` `get_filtered joinedload VALID_SORT _escape_like` enrich cached relation `update` single lock same-account `refund+charge` `delete` soft refund `FOR UPDATE`; transfers are one row `account_id -> to_account_id`; `_lock_accounts` `_check_transfer` |
+| `ledger.py` | `balance_effects(txn)`: signed change per account, shared by transactions, sync and analysis |
 | `budget_service.py` | wrapped `delete` ` _enrich_batch` anchored `start_date` weekly `weekday` else monthly/quarterly/yearly batch `SUM` |
 | `recurring_service.py` | `process_due FOR UPDATE SKIP LOCKED` `balance +=/- amt` `next_date` calendar |
 | `goal_service.py` | wrapped `_enrich progress% days_remaining suggested_monthly remaining/days*30` |
@@ -249,6 +250,7 @@ Health: `GET /api/health` + `GET /health 200` + docker healthchecks.
 | `backend/app/schemas/analysis.py` | `CashflowProjectionResponse`, `CashflowBucket`, `CashflowLowestPoint` — 14 fields, fully declared (unlike the 25 untyped operations). A contract test pins the service output to the schema, because a required field the service omits 500s at runtime while every other test still passes |
 | `backend/app/api/routes/analysis.py` | `GET /api/analysis/cashflow` (`days` 7–365 default 90, `account_id` optional) |
 | `backend/app/services/recurring_service.py` | `calculate_next_date()` promoted from private `_calculate_next_date` so the projection and the hourly Celery job share one date-roll implementation |
+| `backend/alembic/versions/b8d9e0f1a2b3_add_transaction_to_account.py` | Adds `transactions.to_account_id` for transfers |
 | `backend/alembic/versions/f1a2b3c4d5e6_add_missing_model_indexes.py` | Creates the 5 indexes declared on models but absent from every migration; `if_not_exists=True`, reversible |
 | `backend/pytest.ini` | `pythonpath=.`, `testpaths=tests`, `asyncio_mode=strict` |
 | `backend/requirements-dev.txt` | `pytest` + `pytest-asyncio`, kept out of `requirements.txt` so the production image does not ship them |

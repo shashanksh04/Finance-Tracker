@@ -4,6 +4,7 @@ from app.models.transaction import Transaction
 from app.models.category import Category
 from app.models.account import Account
 from app.models.bill import Bill
+from app.services.ledger import balance_effects
 from app.services.recurring_service import RecurringService
 from datetime import date, datetime, timedelta, timezone
 from collections import defaultdict
@@ -46,8 +47,7 @@ class AnalysisService:
         bal = float(account.balance or 0)
         for t in transactions:
             if t.date.date() > as_of:
-                amt = float(t.amount or 0)
-                bal -= amt if t.type == "income" else -amt
+                bal -= float(balance_effects(t).get(account.id, 0))
         return bal
 
     async def get_period_analysis(self, user_id: str, period: str, year: int, month: int = None, quarter: int = None, account_id: str = None, category_id: str = None, currency: str = "USD") -> dict:
@@ -85,7 +85,7 @@ class AnalysisService:
 
         income = await self._sum_with_filter(base_where + [Transaction.type == "income"])
         expenses = await self._sum_with_filter(base_where + [Transaction.type == "expense"])
-        count = await self._count_with_filter(base_where)
+        count = await self._count_with_filter(base_where + [Transaction.type != "transfer"])
 
         cat_breakdown = await self._category_breakdown(user_id, start, end, account_id)
         trends = await self._trends(user_id, start, end, account_id)
@@ -181,7 +181,7 @@ class AnalysisService:
         async def _fetch_interval(cur: date, nxt: date):
             inc = await self._sum_with_filter([Transaction.user_id == user_id, Transaction.date >= cur, Transaction.date < nxt, Transaction.type == "income"])
             exp = await self._sum_with_filter([Transaction.user_id == user_id, Transaction.date >= cur, Transaction.date < nxt, Transaction.type == "expense"])
-            cnt = await self._count_with_filter([Transaction.user_id == user_id, Transaction.date >= cur, Transaction.date < nxt])
+            cnt = await self._count_with_filter([Transaction.user_id == user_id, Transaction.date >= cur, Transaction.date < nxt, Transaction.type != "transfer"])
             return cur, inc, exp, cnt
 
         results = await asyncio.gather(*[_fetch_interval(s, e) for s, e, _ in intervals])
@@ -311,7 +311,8 @@ class AnalysisService:
         )
         by_acct = defaultdict(list)
         for t in txn_result.scalars().all():
-            by_acct[t.account_id].append(t)
+            for affected_id in balance_effects(t):
+                by_acct[affected_id].append(t)
 
         series = []
         for end in ends:
@@ -356,7 +357,7 @@ class AnalysisService:
             entry = days.setdefault(d, {"day": d, "income": 0.0, "expense": 0.0, "count": 0})
             if r.type == "income":
                 entry["income"] += float(r.total)
-            else:
+            elif r.type == "expense":
                 entry["expense"] += float(r.total)
             entry["count"] += int(r.cnt)
 
@@ -410,13 +411,16 @@ class AnalysisService:
         transactions = list(txn_result.scalars().all())
         by_acct = defaultdict(list)
         for t in transactions:
-            by_acct[t.account_id].append(t)
+            for affected_id in balance_effects(t):
+                by_acct[affected_id].append(t)
 
         opening_balance = 0.0
         liabilities = 0.0
+        liquid_ids = set()
         for a in accounts:
             bal = self._balance_as_of(a, by_acct.get(a.id, []), today)
             if a.type in LIQUID_ACCOUNT_TYPES:
+                liquid_ids.add(a.id)
                 opening_balance += bal
             else:
                 liabilities += split_balance(a.type, bal)[1]
@@ -479,6 +483,13 @@ class AnalysisService:
             if tdate <= today or tdate > horizon_end:
                 continue
             if t.recurring_id or t.bill_id:
+                continue
+            if t.type == "transfer":
+                # Only what enters or leaves spendable cash: moving money from
+                # checking to savings changes nothing, paying a card does.
+                signed = float(sum(v for k, v in balance_effects(t).items() if k in liquid_ids))
+                if signed:
+                    events.append((tdate, signed, t.description or "Transfer", "scheduled"))
                 continue
             amt = float(t.amount or 0)
             events.append((tdate, amt if t.type == "income" else -amt, t.description or t.merchant or "Scheduled", "scheduled"))

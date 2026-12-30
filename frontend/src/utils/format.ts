@@ -1,4 +1,4 @@
-import { format, formatDistanceToNow, parseISO } from 'date-fns';
+import { differenceInCalendarDays, format, formatDistanceToNow, parseISO } from 'date-fns';
 
 const CURRENCY_LOCALE: Record<string, string> = {
   INR: 'en-IN',
@@ -62,6 +62,16 @@ export function formatDate(dateStr: string, fmt = 'MMM dd, yyyy'): string {
   } catch {
     return dateStr;
   }
+}
+
+/** Today where the user is, as YYYY-MM-DD. `toISOString()` gives the UTC day, which can differ. */
+export function todayISO(): string {
+  return format(new Date(), 'yyyy-MM-dd');
+}
+
+/** Whole days from today until a YYYY-MM-DD date: 0 is today, negative is past. */
+export function daysUntil(dateStr: string): number {
+  return differenceInCalendarDays(parseISO(dateStr), new Date());
 }
 
 export function formatRelativeTime(dateStr: string): string {

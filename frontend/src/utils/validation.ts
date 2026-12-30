@@ -30,12 +30,17 @@ export type AccountForm = z.infer<typeof accountSchema>;
 
 export const transactionSchema = z.object({
   account_id: z.string().min(1, 'Account is required'),
+  to_account_id: z.string().optional(),
   category_id: z.string().optional(),
   amount: z.coerce.number().positive('Amount must be positive').max(1e12),
-  type: z.enum(['income', 'expense']),
+  type: z.enum(['income', 'expense', 'transfer']),
   description: z.string().trim().max(500).optional().refine((v) => !v || v.trim().length > 0, { message: 'Description cannot be blank' }),
   merchant: z.string().trim().max(120).optional(),
   date: z.string().min(1, 'Date is required').refine((v) => !isNaN(Date.parse(v)), { message: 'Invalid date' }),
+}).superRefine((v, ctx) => {
+  if (v.type !== 'transfer') return;
+  if (!v.to_account_id) ctx.addIssue({ code: 'custom', path: ['to_account_id'], message: 'Choose where the money goes' });
+  else if (v.to_account_id === v.account_id) ctx.addIssue({ code: 'custom', path: ['to_account_id'], message: 'Choose a different account' });
 });
 export type TransactionForm = z.infer<typeof transactionSchema>;
 

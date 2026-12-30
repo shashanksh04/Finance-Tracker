@@ -1,5 +1,5 @@
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func
+from sqlalchemy import and_, func, or_, select
 from datetime import datetime, timezone
 from decimal import Decimal
 from app.models.account import Account
@@ -97,8 +97,21 @@ class AccountService:
         from app.models.transaction import Transaction
         from app.models.recurring import RecurringTransaction
         now = datetime.now(timezone.utc).replace(tzinfo=None)
+        # A transfer stays while its other account does: that account's balance
+        # still includes the money, so its history must too.
+        live = select(Account.id).where(
+            Account.user_id == user_id, Account.id != account_id, Account.deleted_at.is_(None)
+        )
+        other_side_live = and_(
+            Transaction.to_account_id.is_not(None),
+            or_(Transaction.account_id.in_(live), Transaction.to_account_id.in_(live)),
+        )
         await self.db.execute(
-            Transaction.__table__.update().where(Transaction.account_id == account_id, Transaction.deleted_at.is_(None)).values(deleted_at=now, updated_at=now)
+            Transaction.__table__.update().where(
+                or_(Transaction.account_id == account_id, Transaction.to_account_id == account_id),
+                ~other_side_live,
+                Transaction.deleted_at.is_(None),
+            ).values(deleted_at=now, updated_at=now)
         )
         await self.db.execute(
             RecurringTransaction.__table__.update().where(RecurringTransaction.account_id == account_id, RecurringTransaction.deleted_at.is_(None)).values(deleted_at=now, updated_at=now)
@@ -127,7 +140,7 @@ class AccountService:
         )
         count_result = await self.db.execute(
             select(func.count(Transaction.id))
-            .where(Transaction.account_id == account_id, Transaction.deleted_at.is_(None))
+            .where(or_(Transaction.account_id == account_id, Transaction.to_account_id == account_id), Transaction.deleted_at.is_(None))
         )
         total_income = income_result.scalar() or 0
         total_expenses = expense_result.scalar() or 0

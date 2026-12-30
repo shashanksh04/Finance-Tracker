@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import app.models  # noqa: F401  (registers every table)
+from app.copilot.tools.action_tools import make_action_tools
 from app.copilot.tools.finance_tools import get_budget_health
 from app.core.database import Base
 from app.models.account import Account
@@ -35,7 +36,7 @@ from app.schemas.category_rule import CategoryRuleCreate, CategoryRuleUpdate
 from app.schemas.goal import GoalCreate, GoalUpdate
 from app.schemas.import_schema import ImportOptions
 from app.schemas.recurring import RecurringCreate, RecurringUpdate
-from app.schemas.transaction import TransactionCreate, TransactionUpdate
+from app.schemas.transaction import TransactionCreate, TransactionFilterParams, TransactionUpdate
 from app.services.account_service import AccountService
 from app.services.alert_service import AlertService
 from app.services.analysis_service import AnalysisService, split_balance
@@ -601,3 +602,178 @@ class TestEditingBudgets:
         result = await BudgetService(db).update("me", budget.id, BudgetUpdate(amount=50, start_date=None, period=None))
         assert (result["category_id"], result["amount"]) == ("food", 50)
         assert (result["start_date"], result["period"]) == (LONG_AGO.isoformat(), "monthly")
+
+
+@pytest_asyncio.fixture
+async def card(db):
+    account = Account(id="card", user_id="me", name="Visa", type="credit", balance=-300)
+    db.add(account)
+    await db.flush()
+    return account
+
+
+def _transfer(**kw):
+    fields = {"type": "transfer", "account_id": "mine", "to_account_id": "card", "amount": 200, "date": TODAY, **kw}
+    return TransactionCreate(**fields)
+
+
+async def _balances(db):
+    return tuple([float(await _balance(db, a)) for a in ("mine", "mine2", "card")])
+
+
+@pytest.mark.asyncio
+class TestTransfers:
+    async def test_paying_a_card_moves_money_and_is_not_spending(self, db, card):
+        budget = await _budget(db, category_id=None)
+        analysis = AnalysisService(db)
+        before = await analysis.get_dashboard_summary("me")
+        txn = await TransactionService(db).create("me", _transfer(category_id="food", merchant="Bank"))
+        assert await _balances(db) == (800, 500, -100)
+        assert (txn["account_name"], txn["to_account_name"]) == ("Checking", "Visa")
+        assert (txn["category_id"], txn["merchant"], txn["description"]) == (None, None, "Transfer")
+
+        after = await analysis.get_dashboard_summary("me")
+        for key in ("total_balance", "monthly_income", "monthly_expenses", "spending_by_category"):
+            assert after[key] == before[key]
+        assert (await BudgetService(db).get_by_id("me", budget.id))["spent"] == 0
+        report = await analysis.get_period_analysis("me", "monthly", TODAY.year, TODAY.month)
+        assert (report["total_income"], report["total_expenses"], report["transaction_count"]) == (0, 0, 0)
+        assert report["top_merchants"] == []
+
+    async def test_calendar_does_not_count_a_transfer_as_spending(self, db, card):
+        await TransactionService(db).create("me", _transfer())
+        await _expense(db, 30)
+        day = (await AnalysisService(db).get_calendar("me", TODAY.year, TODAY.month))["days"][TODAY.day - 1]
+        assert (day["income"], day["expense"], day["count"]) == (0, 30, 2)
+
+    @pytest.mark.parametrize("bad,code", [
+        ({"to_account_id": None}, 422), ({"to_account_id": ""}, 422), ({"to_account_id": "mine"}, 422),
+        ({"to_account_id": "theirs"}, 404), ({"account_id": "theirs"}, 404), ({"to_account_id": "nope"}, 404),
+    ])
+    async def test_invalid_transfers_change_nothing(self, db, card, bad, code):
+        with pytest.raises(HTTPException) as exc:
+            await TransactionService(db).create("me", _transfer(**bad))
+        assert exc.value.status_code == code
+        assert await _balances(db) == (1000, 500, -300)
+        assert await _balance(db, "theirs") == 1000
+
+    async def test_different_currencies_are_refused(self, db, card):
+        card.currency = "EUR"
+        with pytest.raises(HTTPException) as exc:
+            await TransactionService(db).create("me", _transfer())
+        assert exc.value.status_code == 422
+        assert await _balances(db) == (1000, 500, -300)
+
+    async def test_destination_is_ignored_unless_it_is_a_transfer(self, db, card):
+        txn = await TransactionService(db).create("me", _transfer(type="expense", category_id="food"))
+        assert txn["to_account_id"] is None
+        assert await _balances(db) == (800, 500, -300)
+
+    async def test_edits_and_delete_undo_the_old_effect(self, db, card):
+        svc = TransactionService(db)
+        txn_id = (await svc.create("me", _transfer()))["id"]
+        await svc.update("me", txn_id, TransactionUpdate(amount=50))
+        assert await _balances(db) == (950, 500, -250)
+        await svc.update("me", txn_id, TransactionUpdate(account_id="mine2"))
+        assert await _balances(db) == (1000, 450, -250)
+        await svc.update("me", txn_id, TransactionUpdate(account_id="card", to_account_id="mine"))
+        assert await _balances(db) == (1050, 500, -350)
+        for bad in ({"to_account_id": "card"}, {"to_account_id": "theirs"}, {"account_id": "theirs"}):
+            with pytest.raises(HTTPException):
+                await svc.update("me", txn_id, TransactionUpdate(**bad))
+            assert await _balances(db) == (1050, 500, -350)
+        await svc.delete("me", txn_id)
+        assert await _balances(db) == (1000, 500, -300)
+
+    async def test_expense_becomes_a_transfer_and_back(self, db, card):
+        svc = TransactionService(db)
+        txn = await _expense(db, 100, merchant="Bank")  # balance of 1000 already includes it
+        out = await svc.update("me", txn.id, TransactionUpdate(type="transfer", to_account_id="card", category_id="food"))
+        assert (out["category_id"], out["merchant"]) == (None, None)
+        assert await _balances(db) == (1000, 500, -200)
+        out = await svc.update("me", txn.id, TransactionUpdate(type="expense", to_account_id="card"))
+        assert out["to_account_id"] is None
+        assert await _balances(db) == (1000, 500, -300)
+        with pytest.raises(HTTPException) as exc:
+            await svc.update("me", txn.id, TransactionUpdate(type="transfer"))
+        assert exc.value.status_code == 422
+
+    async def test_account_filter_shows_both_directions(self, db, card):
+        svc = TransactionService(db)
+        await svc.create("me", _transfer())
+        for account_id, total in (("mine", 1), ("card", 1), ("mine2", 0)):
+            page = await svc.get_filtered("me", TransactionFilterParams(account_id=account_id))
+            assert page["total"] == total
+        assert page["items"] == []
+        assert (await AccountService(db).get_summary("me", "card"))["transaction_count"] == 1
+
+    async def test_transfer_outlives_one_deleted_account(self, db, card):
+        svc, accounts = TransactionService(db), AccountService(db)
+        first, second = [(await svc.create("me", _transfer()))["id"] for _ in range(2)]
+        await _expense(db, 10)
+        await accounts.delete("me", "mine")
+        page = await svc.get_filtered("me", TransactionFilterParams())
+        assert {t["id"] for t in page["items"]} == {first, second}
+        assert page["items"][0]["account_name"] == "Checking"
+        # The form sends the deleted account back unchanged.
+        await svc.update("me", first, TransactionUpdate(account_id="mine", to_account_id="card", amount=100))
+        assert await _balance(db, "card") == 0
+        await svc.delete("me", second)
+        assert await _balance(db, "card") == -200
+        await accounts.delete("me", "card")
+        assert (await svc.get_filtered("me", TransactionFilterParams()))["total"] == 0
+
+    async def test_net_worth_history_moves_both_accounts(self, db, card):
+        await TransactionService(db).create("me", _transfer())
+        series = (await AnalysisService(db).get_net_worth_trend("me", 2))["series"]
+        assert [(s["assets"], s["liabilities"], s["net_worth"]) for s in series] == [(1500, 300, 1200), (1300, 100, 1200)]
+
+    async def test_cashflow_counts_only_what_leaves_cash(self, db, card):
+        svc, soon = TransactionService(db), TODAY + timedelta(days=3)
+        await svc.create("me", _transfer(date=soon))
+        await svc.create("me", _transfer(date=soon + timedelta(days=1), to_account_id="mine2", amount=70))
+        projection = AnalysisService(db).get_cashflow_projection
+        everything = await projection("me", 14)
+        assert (everything["opening_balance"], everything["liabilities"]) == (1500, 300)
+        assert (everything["total_inflow"], everything["total_outflow"]) == (0, 200)
+        savings = await projection("me", 14, account_id="mine2")
+        assert (savings["opening_balance"], savings["total_inflow"], savings["total_outflow"]) == (500, 70, 0)
+
+    async def test_sync_push_applies_and_undoes_transfers(self, db, card):
+        push = SyncService(db).push_changes
+        row = _pushed(type="transfer", to_account_id="card", amount=100, category_id="food")
+        await push("me", {"transactions": {"created": [row]}})
+        assert await _balances(db) == (900, 500, -200)
+        assert (await db.get(Transaction, row["id"])).category_id is None
+        later = {"id": row["id"], "to_account_id": "mine2", "updated_at": "2999-01-01T00:00:00"}
+        await push("me", {"transactions": {"updated": [later]}})
+        assert await _balances(db) == (900, 600, -300)
+        await push("me", {"transactions": {"deleted": [{"id": row["id"]}]}})
+        assert await _balances(db) == (1000, 500, -300)
+
+    @pytest.mark.parametrize("to,code", [("mine", 422), ("theirs", 404), (None, 422)])
+    async def test_sync_rejects_bad_destinations(self, db, card, to, code):
+        with pytest.raises(HTTPException) as exc:
+            await SyncService(db).push_changes("me", {"transactions": {"created": [_pushed(type="transfer", to_account_id=to)]}})
+        assert exc.value.status_code == code
+
+    async def test_old_transfer_without_destination(self, db, card):
+        svc = TransactionService(db)
+        old = await _expense(db, 40, type="transfer", category_id=None)
+        kept = await _expense(db, 40, type="transfer", category_id=None)
+        await svc.delete("me", old.id)
+        assert await _balances(db) == (1000, 500, -300)
+        await svc.update("me", kept.id, TransactionUpdate(to_account_id="card"))
+        assert await _balances(db) == (960, 500, -260)
+
+    async def test_copilot_transfer_needs_both_accounts(self, db, card):
+        actions = []
+        create = make_action_tools(db, "me", None, actions)[0]
+        args = {"description": "Card payment", "amount": 25, "type": "transfer", "account_name": "Checking"}
+        assert (await create.ainvoke(args)).startswith("Error")
+        assert (await create.ainvoke({**args, "to_account_name": "Nope"})).startswith("Error")
+        assert actions == []
+        await create.ainvoke({**args, "to_account_name": "visa"})
+        assert "from 'Checking' to 'visa'" in actions[0]["summary"]
+        await TransactionService(db).create("me", TransactionCreate(**actions[0]["payload"]))
+        assert await _balances(db) == (975, 500, -275)

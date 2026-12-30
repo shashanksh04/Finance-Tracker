@@ -9,7 +9,7 @@ import { PageHeader } from '../components/ui/PageHeader';
 import { Modal } from '../components/ui/Modal';
 import { LoadingSpinner } from '../components/ui/LoadingSpinner';
 import { EmptyState } from '../components/ui/EmptyState';
-import { formatCurrency, formatDate, cn } from '../utils/format';
+import { formatCurrency, formatDate, cn, todayISO, daysUntil } from '../utils/format';
 import toast from 'react-hot-toast';
 
 export function BillsPage() {
@@ -21,7 +21,7 @@ export function BillsPage() {
   const [editing, setEditing] = useState<Bill | null>(null);
   const { register, handleSubmit: formSubmit, reset, formState: { errors } } = useForm<BillForm>({
     resolver: zodResolver(billSchema),
-    defaultValues: { name: '', amount: 0, due_date: new Date().toISOString().split('T')[0], category_id: '', notes: '' },
+    defaultValues: { name: '', amount: 0, due_date: todayISO(), category_id: '', notes: '' },
   });
   const [verifyBill, setVerifyBill] = useState<Bill | null>(null);
   const [verifyForm, setVerifyForm] = useState({ amount: 0, description: '', merchant: '', date: '', account_id: '', category_id: '' });
@@ -37,7 +37,7 @@ export function BillsPage() {
 
   useEffect(() => { load(); }, [load]);
 
-  const openCreate = () => { setEditing(null); reset({ name: '', amount: 0, due_date: new Date().toISOString().split('T')[0], category_id: '', notes: '' }); setShowModal(true); };
+  const openCreate = () => { setEditing(null); reset({ name: '', amount: 0, due_date: todayISO(), category_id: '', notes: '' }); setShowModal(true); };
   const openEdit = (b: Bill) => { setEditing(b); reset({ name: b.name, amount: b.amount, due_date: b.due_date, category_id: b.category_id || '', notes: b.notes || '' }); setShowModal(true); };
 
   const onSubmit = async (data: BillForm) => {
@@ -55,7 +55,7 @@ export function BillsPage() {
   };
 
   const markPaid = async (bill: Bill) => {
-    try { await billsApi.update(bill.id, { is_paid: true, paid_date: new Date().toISOString().split('T')[0] }); toast.success('Bill marked as paid'); load(); } catch (err: any) { toast.error(err?.response?.data?.detail || 'Failed to mark bill as paid'); }
+    try { await billsApi.update(bill.id, { is_paid: true, paid_date: todayISO() }); toast.success('Bill marked as paid'); load(); } catch (err: any) { toast.error(err?.response?.data?.detail || 'Failed to mark bill as paid'); }
   };
 
   const handleUpload = async (billId: string, e: React.ChangeEvent<HTMLInputElement>) => {
@@ -70,7 +70,7 @@ export function BillsPage() {
           amount: data.extracted_amount || 0,
           description: data.extracted_merchant || data.name || '',
           merchant: data.extracted_merchant || '',
-          date: data.extracted_due_date || new Date().toISOString().split('T')[0],
+          date: data.extracted_due_date || todayISO(),
           account_id: accounts[0]?.id || '',
           category_id: data.category_id || '',
         });
@@ -102,8 +102,6 @@ export function BillsPage() {
     } catch (err: any) { toast.error(err?.response?.data?.detail || 'Failed to create transaction'); } finally { setVerifying(false); }
   };
 
-  const today = new Date();
-
   if (loading) return <section className="page-container"><LoadingSpinner size="lg" /></section>;
 
   return (
@@ -116,9 +114,9 @@ export function BillsPage() {
       ) : (
         <div className="space-y-3">
           {bills.map((bill) => {
-            const dueDate = new Date(bill.due_date);
-            const isOverdue = !bill.is_paid && dueDate < today;
-            const isDueSoon = !bill.is_paid && !isOverdue && (dueDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24) <= 7;
+            const daysLeft = daysUntil(bill.due_date);
+            const isOverdue = !bill.is_paid && daysLeft < 0;
+            const isDueSoon = !bill.is_paid && !isOverdue && daysLeft <= 7;
             return (
               <div key={bill.id} className={cn('card-hover p-4 flex items-center justify-between animate-fade-in', bill.is_paid && 'opacity-60')}>
                 <div className="flex items-center gap-4 flex-1">

@@ -161,8 +161,12 @@ def make_action_tools(db: AsyncSession, user_id: str, user, proposed_actions: Li
         account_name: Optional[str] = None,
         merchant: Optional[str] = None,
         date: Optional[str] = None,
+        to_account_name: Optional[str] = None,
     ) -> str:
-        """Propose adding a new transaction (expense, income, or transfer). Does NOT record it — the user must confirm first."""
+        """Propose adding a new transaction (expense, income, or transfer). Does NOT record it — the user must confirm first.
+
+        Use type 'transfer' to move money between the user's own accounts, including paying a credit card
+        or loan: account_name is where the money comes from, to_account_name is where it goes."""
         try:
             amount = float(amount)
         except (TypeError, ValueError):
@@ -173,6 +177,17 @@ def make_action_tools(db: AsyncSession, user_id: str, user, proposed_actions: Li
             return f"Error: type must be one of {', '.join(ALLOWED_TX_TYPES)}."
         if not description or not description.strip():
             return "Error: a description is required."
+
+        to_account_id = None
+        if type == "transfer":
+            # Both sides must be named: a guessed account would move money wrongly.
+            if not account_name or not to_account_name:
+                return "Error: a transfer needs both account_name (from) and to_account_name (to)."
+            for name in (account_name, to_account_name):
+                if not await _resolve_account_id(db, user_id, name):
+                    return f"Error: no account named '{name}'."
+            to_account_id = await _resolve_account_id(db, user_id, to_account_name)
+            category_name = merchant = None
 
         category_id = None
         if category_name:
@@ -192,6 +207,8 @@ def make_action_tools(db: AsyncSession, user_id: str, user, proposed_actions: Li
             "description": description.strip(),
             "date": _parse_date(date).isoformat(),
         }
+        if to_account_id:
+            payload["to_account_id"] = to_account_id
         if category_id:
             payload["category_id"] = category_id
         if merchant:
@@ -200,7 +217,9 @@ def make_action_tools(db: AsyncSession, user_id: str, user, proposed_actions: Li
         summary = f"Add {type} of {_money(user, amount)} for '{description.strip()}'"
         if category_name:
             summary += f" in category '{category_name}'"
-        if account_name:
+        if to_account_id:
+            summary += f" from '{account_name}' to '{to_account_name}'"
+        elif account_name:
             summary += f" to account '{account_name}'"
         summary += f" on {_parse_date(date).isoformat()}"
 
@@ -241,8 +260,8 @@ def make_action_tools(db: AsyncSession, user_id: str, user, proposed_actions: Li
         if description and description.strip():
             changes["description"] = description.strip()
         if type:
-            if type not in ALLOWED_TX_TYPES:
-                return f"Error: type must be one of {', '.join(ALLOWED_TX_TYPES)}."
+            if type not in ("income", "expense"):
+                return "Error: type can only be changed to income or expense here. Turn it into a transfer on the Transactions page."
             changes["type"] = type
         if category_name:
             cat_id = await _resolve_category_id(db, user_id, category_name)

@@ -26,6 +26,8 @@ def _txn(amount, type_, day, month=6, year=2026, recurring_id=None, bill_id=None
         {
             "amount": None if amount is None else Decimal(str(amount)),
             "type": type_,
+            "account_id": "acct-1",
+            "to_account_id": None,
             "date": datetime(year, month, day),
             "recurring_id": recurring_id,
             "bill_id": bill_id,
