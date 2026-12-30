@@ -5,6 +5,7 @@ from app.models.category import Category
 from app.models.account import Account
 from app.models.bill import Bill
 from app.services.ledger import balance_effects
+from app.services.splits import LINE_AMOUNT, LINE_CATEGORY, by_category
 from app.services.recurring_service import RecurringService
 from datetime import date, datetime, timedelta, timezone
 from collections import defaultdict
@@ -81,7 +82,7 @@ class AnalysisService:
         if account_id:
             base_where.append(Transaction.account_id == account_id)
         if category_id:
-            base_where.append(Transaction.category_id == category_id)
+            base_where.append(LINE_CATEGORY == category_id)
 
         income = await self._sum_with_filter(base_where + [Transaction.type == "income"])
         expenses = await self._sum_with_filter(base_where + [Transaction.type == "expense"])
@@ -109,12 +110,12 @@ class AnalysisService:
         }
 
     async def _sum_with_filter(self, where_clauses) -> float:
-        query = select(func.coalesce(func.sum(Transaction.amount), 0)).where(and_(*where_clauses), Transaction.deleted_at.is_(None))
+        query = by_category(select(func.coalesce(func.sum(LINE_AMOUNT), 0))).where(and_(*where_clauses), Transaction.deleted_at.is_(None))
         result = await self.db.execute(query)
         return float(result.scalar() or 0)
 
     async def _count_with_filter(self, where_clauses) -> int:
-        query = select(func.count(Transaction.id)).where(and_(*where_clauses), Transaction.deleted_at.is_(None))
+        query = by_category(select(func.count(Transaction.id.distinct()))).where(and_(*where_clauses), Transaction.deleted_at.is_(None))
         result = await self.db.execute(query)
         return result.scalar() or 0
 
@@ -122,11 +123,11 @@ class AnalysisService:
         where = [Transaction.user_id == user_id, Transaction.date >= start, Transaction.date < end, Transaction.type == "expense", Transaction.deleted_at.is_(None)]
         if account_id:
             where.append(Transaction.account_id == account_id)
-        query = select(
-            Transaction.category_id,
-            func.coalesce(func.sum(Transaction.amount), 0).label("amount"),
-            func.count(Transaction.id).label("count"),
-        ).where(and_(*where)).group_by(Transaction.category_id)
+        query = by_category(select(
+            LINE_CATEGORY.label("category_id"),
+            func.coalesce(func.sum(LINE_AMOUNT), 0).label("amount"),
+            func.count(Transaction.id.distinct()).label("count"),
+        )).where(and_(*where)).group_by(LINE_CATEGORY)
         result = await self.db.execute(query)
         rows = result.all()
         total = sum(float(r.amount) for r in rows) if rows else 0
@@ -251,7 +252,7 @@ class AnalysisService:
 
         from app.services.budget_service import BudgetService
         budget_health = [
-            {"category": b["category_name"] or "Overall", "budgeted": b["amount"], "spent": b["spent"], "percentage": b["percentage"]}
+            {"category": b["category_name"] or "Overall", "budgeted": b["available"], "spent": b["spent"], "percentage": b["percentage"]}
             for b in await BudgetService(self.db).get_active_with_spending(user_id)
         ]
 

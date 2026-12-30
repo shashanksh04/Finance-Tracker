@@ -16,6 +16,7 @@ from app.models.alert import Alert, AlertPreference
 from app.models.bill import Bill
 from app.models.memory import FinancialMemory
 from app.services.ledger import balance_effects
+from app.services.splits import replace_shares
 
 SYNC_TABLES = [
     "accounts",
@@ -54,7 +55,7 @@ SYNC_WRITABLE_FIELDS: dict[str, set[str]] = {
     "accounts": {"name", "type", "icon", "color", "currency", "is_archived"},
     "categories": {"name", "icon", "color", "type", "parent_id", "sort_order"},
     "category_rules": {"category_id", "contains_keyword", "merchant_name", "min_amount", "max_amount", "priority", "is_active"},
-    "transactions": {"account_id", "to_account_id", "category_id", "amount", "type", "description", "merchant", "date", "is_recurring", "recurring_id", "bill_id", "notes", "tags", "is_split", "parent_split_id"},
+    "transactions": {"account_id", "to_account_id", "category_id", "amount", "type", "description", "merchant", "date", "is_recurring", "recurring_id", "bill_id", "notes", "tags", "parent_split_id"},
     "budgets": {"category_id", "amount", "period", "start_date", "end_date", "is_active", "rollover"},
     "recurring_transactions": {"account_id", "category_id", "amount", "type", "description", "merchant", "frequency", "interval_value", "next_date", "end_date", "is_active"},
     "goals": {"name", "target_amount", "current_amount", "deadline", "category_id", "icon", "color", "status", "monthly_contribution", "notes"},
@@ -278,6 +279,16 @@ class SyncService:
             if result.scalar_one_or_none() is None:
                 raise HTTPException(status_code=404, detail=f"{label} not found")
 
+    async def _keep_split_valid(self, txn: Transaction, values: dict) -> None:
+        """Sync carries no shares, so a new amount or type ends a split; otherwise it stays."""
+        if not txn.is_split:
+            return
+        if values.get("amount", txn.amount) != txn.amount or values.get("type", txn.type) != txn.type:
+            await replace_shares(self.db, txn.id, [])
+            txn.is_split = False
+        else:
+            values.pop("category_id", None)
+
     async def push_changes(self, user_id: str, changes: dict[str, Any]) -> dict:
         results: dict[str, dict[str, int]] = {}
         # account_id -> net change from every transaction in this push
@@ -349,6 +360,7 @@ class SyncService:
                         values = _writable_values(model, record_data, writable, creating=False)
                         if model is Transaction:
                             _check_transaction(values, obj)
+                            await self._keep_split_valid(obj, values)
                             _count_effects(balance_changes, obj, sign=-1)
                         for field, value in values.items():
                             setattr(obj, field, value)

@@ -62,6 +62,7 @@ export function AlertsPage() {
     goal_milestone: 'Goal Milestone',
     unusual_spending: 'Unusual Spending',
     bill_due: 'Bill Due Reminder',
+    card_due: 'Card Payment Due',
     account_low: 'Low Account Balance',
     recurring_failed: 'Recurring Failed',
     monthly_summary: 'Monthly Summary',

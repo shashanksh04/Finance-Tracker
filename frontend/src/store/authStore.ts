@@ -1,7 +1,8 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { User, AuthTokens } from '../types';
-import { authApi } from '../services/api';
+import { authApi, isSignInRejected } from '../services/api';
+import { disablePush } from '../services/push';
 
 interface AuthState {
   user: User | null;
@@ -30,6 +31,8 @@ export const useAuthStore = create<AuthState>()(
         set({ tokens: data, isAuthenticated: true });
       },
       logout: async () => {
+        // First, while still signed in: the next person on this device must not get these.
+        try { await disablePush(); } catch {}
         try { await authApi.logout(); } catch {}
         localStorage.removeItem('auth-storage');
         set({ user: null, tokens: null, isAuthenticated: false });
@@ -45,7 +48,9 @@ export const useAuthStore = create<AuthState>()(
           set({ isLoading: true });
           const { data } = await authApi.getMe();
           set({ user: data, isAuthenticated: true });
-        } catch {
+        } catch (err) {
+          // A lost connection must not sign the user out.
+          if (!isSignInRejected(err)) return;
           set({ user: null, tokens: null, isAuthenticated: false });
           localStorage.removeItem('auth-storage');
         } finally {

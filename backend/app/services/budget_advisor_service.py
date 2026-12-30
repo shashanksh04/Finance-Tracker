@@ -4,6 +4,7 @@ from sqlalchemy import select, func
 from app.models.transaction import Transaction
 from app.models.category import Category
 from app.services.budget_service import BudgetService
+from app.services.splits import LINE_AMOUNT, LINE_CATEGORY, by_category
 from typing import List, Dict, Any
 from datetime import date, timedelta
 from app.core.config import settings
@@ -55,8 +56,8 @@ class BudgetAdvisorService:
 
         # 2. Spending by category + total income.
         spend_result = await self.db.execute(
-            select(Category.name, func.coalesce(func.sum(Transaction.amount), 0))
-            .join(Transaction, Transaction.category_id == Category.id)
+            by_category(select(Category.name, func.coalesce(func.sum(LINE_AMOUNT), 0)))
+            .join(Category, LINE_CATEGORY == Category.id)
             .where(
                 Transaction.user_id == user_id,
                 Transaction.type == "expense",
@@ -65,7 +66,7 @@ class BudgetAdvisorService:
                 Category.deleted_at.is_(None),
             )
             .group_by(Category.name)
-            .order_by(func.sum(Transaction.amount).desc())
+            .order_by(func.sum(LINE_AMOUNT).desc())
         )
         spending = [
             {"category": row[0], "spent": round(float(row[1]), 2)}
@@ -242,7 +243,7 @@ class BudgetAdvisorService:
         recs: List[Dict[str, Any]] = []
         total_savings = 0.0
         for budget in budgets:
-            budget_amt = budget["amount"]
+            budget_amt = budget["available"]
             name = budget["category_name"] or "Overall"
             spent = budget["spent"]
             over = spent - budget_amt
@@ -260,7 +261,7 @@ class BudgetAdvisorService:
                     ),
                     "severity": "warning",
                     "current": spent,
-                    "suggested": round(budget_amt * 0.9, 2),
+                    "suggested": round(budget["amount"] * 0.9, 2),
                     "potential_savings": cut,
                 })
             else:
@@ -271,7 +272,7 @@ class BudgetAdvisorService:
                     "message": f"Spent {spent:.0f} of {budget_amt:.0f} ({pct:.0f}% used). Keep it up!",
                     "severity": "success",
                     "current": spent,
-                    "suggested": budget_amt,
+                    "suggested": budget["amount"],
                 })
         if total_savings > 0:
             recs.append({

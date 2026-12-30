@@ -39,7 +39,7 @@ from app.models.user import User
 from app.schemas.account import AccountCreate, AccountResponse, AccountUpdate
 from app.schemas.alert import AlertCreate
 from app.schemas.bill import BillCreate, BillUpdate
-from app.schemas.budget import BudgetCreate, BudgetUpdate
+from app.schemas.budget import BudgetCreate, BudgetResponse, BudgetUpdate
 from app.schemas.category import CategoryCreate, CategoryUpdate
 from app.schemas.category_rule import CategoryRuleCreate, CategoryRuleUpdate
 from app.schemas.goal import GoalCreate, GoalResponse, GoalUpdate
@@ -52,7 +52,7 @@ from app.services.alert_service import AlertService
 from app.services.analysis_service import AnalysisService, split_balance
 from app.services.bill_service import BillService
 from app.services.budget_advisor_service import BudgetAdvisorService
-from app.services.budget_service import BudgetService, budget_window, current_budget_window
+from app.services.budget_service import BudgetService, budget_window, current_budget_window, unspent_carry
 from app.services.categorization_service import CategorizationService
 from app.services.category_rule_service import CategoryRuleService
 from app.services.category_service import CategoryService
@@ -243,6 +243,71 @@ class TestBudgetSpending:
         await _budget(db, end_date=TODAY - timedelta(days=1))
         await _budget(db, start_date=TODAY + timedelta(days=1))
         assert await BudgetService(db).get_active_with_spending("me") == []
+
+
+class TestUnspentCarry:
+    @pytest.mark.parametrize("spent, expected", [
+        ({}, 300),                                                       # leftovers build up
+        ({date(2026, 1, 1): 60}, 240),
+        ({date(2026, 3, 1): 250}, 50),                                   # uses up what was carried in
+        ({date(2026, 1, 1): 500}, 200),                                  # overspending is forgiven
+        ({date(2026, 1, 1): 500, date(2026, 3, 1): 500}, 0),
+    ])
+    def test_months(self, spent, expected):
+        budget = SimpleNamespace(period="monthly", amount=100, start_date=date(2026, 1, 15))
+        assert unspent_carry(budget, date(2026, 4, 1), spent) == expected
+
+    @pytest.mark.parametrize("period, before, periods", [
+        ("weekly", date(2026, 12, 28), 2), ("quarterly", date(2027, 4, 1), 2), ("yearly", date(2028, 1, 1), 2)])
+    def test_every_period_across_a_new_year(self, period, before, periods):
+        budget = SimpleNamespace(period=period, amount=0.1, start_date=date(2026, 12, 16))
+        assert unspent_carry(budget, before, {}) == round(0.1 * periods, 2)
+
+
+@pytest.mark.asyncio
+class TestBudgetRollover:
+    async def test_unspent_money_raises_the_limit(self, db):
+        await _budget(db, start_date=LAST_MONTH, rollover=True)
+        await _expense(db, 30, LAST_MONTH)
+        await _expense(db, 85)
+        item = (await BudgetService(db).get_all("me"))["items"][0]
+        assert (item["amount"], item["carried_over"], item["available"]) == (100, 70, 170)
+        assert (item["spent"], item["remaining"], item["percentage"]) == (85, 85, 50)
+        assert BudgetResponse.model_validate(item).available == 170
+
+    async def test_only_when_switched_on_and_after_the_first_period(self, db):
+        svc = BudgetService(db)
+        off = await _budget(db, start_date=LAST_MONTH)
+        new = await _budget(db, start_date=TODAY, rollover=True)
+        for budget in (off, new):
+            item = await svc.get_by_id("me", budget.id)
+            assert (item["carried_over"], item["available"]) == (0, 100)
+        assert (await svc.update("me", off.id, BudgetUpdate(rollover=True)))["carried_over"] == 100
+
+    async def test_each_budget_counts_its_own_spending(self, db):
+        category = await _budget(db, start_date=LAST_MONTH, rollover=True)
+        overall = await _budget(db, category_id=None, amount=500, start_date=LAST_MONTH, rollover=True)
+        await _expense(db, 30, LAST_MONTH)
+        await _expense(db, 50, LAST_MONTH, category_id=None)
+        await _expense(db, 999, LAST_MONTH - timedelta(days=40))
+        svc = BudgetService(db)
+        assert (await svc.get_by_id("me", category.id))["carried_over"] == 70
+        assert (await svc.get_by_id("me", overall.id))["carried_over"] == 420
+        both = {i["id"]: i["carried_over"] for i in (await svc.get_all("me"))["items"]}
+        assert both == {category.id: 70, overall.id: 420}
+
+    async def test_every_view_uses_the_larger_limit(self, db, monkeypatch):
+        async def no_polish(*args):
+            return None
+        monkeypatch.setattr(BudgetAdvisorService, "_polish", no_polish)
+        await _budget(db, start_date=LAST_MONTH, rollover=True)
+        await _expense(db, 120)
+        assert await AlertService(db).generate_alerts("me") == []
+        assert (await AnalysisService(db).get_dashboard_summary("me"))["budget_health"][0]["budgeted"] == 200
+        copilot = (await get_budget_health(db, "me", None))["budgets"][0]
+        assert (copilot["budgeted"], copilot["carried_over"], copilot["status"]) == (200, 100, "on_track")
+        advice = (await BudgetAdvisorService(db).get_recommendations("me"))[0]
+        assert (advice["type"], advice["suggested"]) == ("on_track", 100)
 
 
 @pytest.mark.asyncio

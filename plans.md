@@ -5,7 +5,8 @@
 
 > **Update, 2026-12-29:** transfers and card payments (`to_account_id`, Pay card) are built. Money
 > owed stays a **negative** balance, so ignore the positive-balance model and data conversion
-> below. Still open: statements, due dates, minimum payments and credit limits.
+> below. Statements, due dates, minimum payments and credit limits are built too, calculated live
+> in `backend/app/services/card_statement.py` instead of saved by a monthly task.
 
 ## Problem (confirmed from code)
 - `Account.balance` is a single signed total, and **every** account uses the same sign rule:

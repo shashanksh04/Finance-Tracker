@@ -90,8 +90,8 @@ export function RecurringPage() {
       ) : (
         <div className="space-y-3">
           {items.map((item) => (
-            <div key={item.id} className={cn('card-hover p-4 flex items-center justify-between', !item.is_active && 'opacity-50')}>
-              <div className="flex items-center gap-4 flex-1">
+            <div key={item.id} className={cn('card-hover p-4 flex flex-wrap items-center justify-between gap-2', !item.is_active && 'opacity-50')}>
+              <div className="flex items-center gap-4 flex-1 basis-64 min-w-0">
                 <div className={cn('w-10 h-10 rounded-xl flex items-center justify-center', item.type === 'income' ? 'bg-emerald-50 dark:bg-emerald-900/30' : 'bg-red-50 dark:bg-red-900/30')}>
                   <Repeat className={cn('w-5 h-5', item.type === 'income' ? 'text-emerald-500 dark:text-emerald-400' : 'text-red-500 dark:text-red-400')} />
                 </div>
@@ -111,7 +111,7 @@ export function RecurringPage() {
                   <p className="text-xs text-surface-500 dark:text-surface-400 capitalize">{item.frequency}</p>
                 </div>
               </div>
-              <div className="flex items-center gap-2 ml-4">
+              <div className="flex items-center gap-2 ml-auto">
                 <button onClick={() => toggleActive(item)} className="btn-ghost p-2">
                   {item.is_active ? <Pause className="w-4 h-4 text-amber-500 dark:text-amber-400" /> : <Play className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />}
                 </button>

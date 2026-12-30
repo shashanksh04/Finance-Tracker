@@ -1,10 +1,11 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import and_, func, or_, select
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from app.models.account import Account
 from app.models.transaction import Transaction
-from app.schemas.account import AccountCreate, AccountUpdate
+from app.schemas.account import AccountCreate, AccountUpdate, StatementUpdate
+from app.services.card_statement import card_statement
 from app.services.updates import apply_changes
 from fastapi import HTTPException, status
 
@@ -21,7 +22,8 @@ class AccountService:
         account = Account(user_id=user_id, **data.model_dump())
         self.db.add(account)
         await self.db.flush()
-        return account
+        await self.db.refresh(account)
+        return (await self._enrich_batch([account]))[0]
 
     async def get_all(self, user_id: str, include_archived: bool = False, page: int = 0, page_size: int = 0) -> list[Account] | dict:
         query = select(Account).where(Account.user_id == user_id, Account.deleted_at.is_(None))
@@ -86,6 +88,24 @@ class AccountService:
         await self.db.refresh(account)
         enriched = await self._enrich_batch([account])
         return enriched[0]
+
+    async def update_statement(self, user_id: str, account_id: str, data: StatementUpdate) -> Account:
+        account = await self.get_by_id(user_id, account_id)
+        if account.statement is None:
+            raise HTTPException(status_code=422, detail="This account has no statement yet")
+        if account.statement["date"] != data.statement_date.isoformat():
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A newer statement has closed since you opened this one. Check it and try again.",
+            )
+        if data.due_date and not timedelta(0) <= data.due_date - data.statement_date <= timedelta(days=60):
+            raise HTTPException(status_code=422, detail="The due date must be within 60 days after the statement closes")
+        figures = (data.balance, data.min_payment, data.due_date)
+        account.statement_date = data.statement_date if any(f is not None for f in figures) else None
+        account.statement_balance, account.statement_min_payment, account.statement_due_date = figures
+        await self.db.flush()
+        await self.db.refresh(account)
+        return (await self._enrich_batch([account]))[0]
 
     async def delete(self, user_id: str, account_id: str) -> bool:
         account = await self.db.execute(
@@ -152,10 +172,13 @@ class AccountService:
             "total_income": float(total_income),
             "total_expenses": float(total_expenses),
             "transaction_count": transaction_count,
+            "statement": await card_statement(self.db, account),
         }
 
     async def _enrich_batch(self, accounts: list[Account]) -> list[Account]:
         # IMPORTANT: never mutate the persistent `balance` column here.
         # `balance` is a maintained running total (see transaction_service),
-        # so we return the accounts as-is to avoid corrupting stored values.
+        # so only add the statement, which is not a stored column.
+        for account in accounts:
+            account.statement = await card_statement(self.db, account)
         return accounts

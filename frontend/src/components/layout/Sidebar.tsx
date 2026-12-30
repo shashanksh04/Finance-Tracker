@@ -35,7 +35,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
   return (
     <>
       <aside className={cn(
-        'w-64 bg-white dark:bg-surface-900 border-r border-surface-200 dark:border-surface-700 flex flex-col fixed lg:sticky top-0 h-screen z-40 transition-transform duration-200',
+        'w-64 bg-white dark:bg-surface-900 border-r border-surface-200 dark:border-surface-700 flex flex-col fixed lg:sticky top-0 app-height pt-safe pb-safe z-40 transition-transform duration-200',
         'lg:translate-x-0',
         isOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
       )}>
@@ -60,6 +60,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
               key={item.to}
               to={item.to}
               end={item.to === '/'}
+              onClick={onClose}
               className={({ isActive }) =>
                 isActive ? 'sidebar-link-active' : 'sidebar-link-inactive'
               }

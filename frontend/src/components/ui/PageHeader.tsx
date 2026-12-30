@@ -13,7 +13,7 @@ export function PageHeader({ title, subtitle, action }: PageHeaderProps) {
         <h1 className="page-title">{title}</h1>
         {subtitle && <p className="page-subtitle">{subtitle}</p>}
       </div>
-      {action && <div className="flex items-center gap-3">{action}</div>}
+      {action && <div className="flex flex-wrap items-center gap-3">{action}</div>}
     </div>
   );
 }

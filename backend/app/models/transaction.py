@@ -30,6 +30,7 @@ class Transaction(Base):
     auto_rule_id = Column(String(36), ForeignKey("category_rules.id"), nullable=True)
     notes = Column(Text, nullable=True)
     tags = Column(JSON, nullable=True)
+    # Set when transaction_splits holds the categories; category_id is then empty.
     is_split = Column(Boolean, default=False, server_default=text("false"), nullable=False)
     parent_split_id = Column(String(36), ForeignKey("transactions.id"), nullable=True)
     deleted_at = Column(DateTime, nullable=True)

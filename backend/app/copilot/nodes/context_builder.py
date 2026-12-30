@@ -5,7 +5,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.account import Account
 from app.models.transaction import Transaction
 from app.models.category import Category
-from app.models.budget import Budget
+from app.services.budget_service import BudgetService
+from app.services.splits import LINE_AMOUNT, LINE_CATEGORY, by_category
 from app.models.goal import Goal
 from app.models.bill import Bill
 from app.copilot.state import CopilotState
@@ -45,9 +46,9 @@ def make_context_builder(db: AsyncSession, user):
 
         async def _top_categories(s, e):
             r = await db.execute(
-                select(Transaction.category_id, func.coalesce(func.sum(Transaction.amount), 0).label("total"))
+                by_category(select(LINE_CATEGORY.label("category_id"), func.coalesce(func.sum(LINE_AMOUNT), 0).label("total")))
                 .where(Transaction.user_id == user_id, Transaction.deleted_at.is_(None), Transaction.date >= s, Transaction.date < e, Transaction.type == "expense")
-                .group_by(Transaction.category_id).order_by(func.sum(Transaction.amount).desc()).limit(5))
+                .group_by(LINE_CATEGORY).order_by(func.sum(LINE_AMOUNT).desc()).limit(5))
             rows = r.all()
             if not rows:
                 return "None"
@@ -60,17 +61,13 @@ def make_context_builder(db: AsyncSession, user):
             return ", ".join(f"{cat_map.get(rid.category_id, 'Uncategorized')}: {float(rid.total):.2f}" for rid in rows)
 
         async def _budgets():
-            r = await db.execute(select(Budget).where(Budget.user_id == user_id, Budget.deleted_at.is_(None), Budget.is_active == True))
-            budgets = r.scalars().all()
+            budgets = await BudgetService(db).get_active_with_spending(user_id)
             if not budgets:
                 return "No active budgets."
             lines = ["Active budgets:"]
             for b in budgets:
-                cn = "Overall"
-                if b.category_id:
-                    c = await db.get(Category, b.category_id)
-                    cn = c.name if c else "Unknown"
-                lines.append(f"  - {cn}: limit {float(b.amount):.2f}")
+                carried = f" (includes {b['carried_over']:.2f} carried over)" if b["carried_over"] else ""
+                lines.append(f"  - {b['category_name'] or 'Overall'}: limit {b['available']:.2f}{carried}")
             return "\n".join(lines)
 
         async def _goals():

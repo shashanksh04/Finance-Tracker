@@ -21,6 +21,17 @@ export interface AdminStats {
   daily_logins: DailyLoginCount[];
 }
 
+export interface CardStatement {
+  date: string;
+  due_date: string;
+  balance: number;
+  min_payment: number;
+  paid: number;
+  amount_due: number;
+  min_due: number;
+  is_entered: boolean;
+}
+
 export interface Account {
   id: string;
   name: string;
@@ -30,6 +41,11 @@ export interface Account {
   icon?: string;
   color?: string;
   is_archived: boolean;
+  credit_limit?: number | null;
+  statement_day?: number | null;
+  due_days: number;
+  min_payment_percent: number;
+  statement?: CardStatement | null;
   created_at: string;
   updated_at?: string;
 }
@@ -64,6 +80,14 @@ export interface CategoryRule {
   created_at: string;
 }
 
+export interface SplitShare {
+  category_id?: string | null;
+  category_name?: string | null;
+  category_icon?: string | null;
+  category_color?: string | null;
+  amount: number;
+}
+
 export interface Transaction {
   id: string;
   account_id: string;
@@ -81,6 +105,8 @@ export interface Transaction {
   merchant?: string;
   date: string;
   is_recurring: boolean;
+  /** The categories of a split transaction, which has no category_id; empty otherwise. */
+  splits: SplitShare[];
   notes?: string;
   tags?: string[];
   created_at: string;
@@ -100,6 +126,7 @@ export interface TransactionCreate {
   date?: string | null;
   notes?: string | null;
   tags?: string[];
+  splits?: SplitShare[];
 }
 
 export interface PaginatedTransactions {
@@ -122,6 +149,8 @@ export interface Budget {
   end_date?: string;
   is_active: boolean;
   rollover: boolean;
+  carried_over: number;
+  available: number;
   created_at: string;
   updated_at?: string;
   spent: number;

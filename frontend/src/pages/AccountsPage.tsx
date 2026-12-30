@@ -9,10 +9,12 @@ import { PageHeader } from '../components/ui/PageHeader';
 import { Modal } from '../components/ui/Modal';
 import { LoadingSpinner } from '../components/ui/LoadingSpinner';
 import { PayAccountModal } from '../components/PayAccountModal';
+import { CardStatement, StatementModal } from '../components/CardStatement';
 import { EmptyState } from '../components/ui/EmptyState';
 import { CURRENCIES, formatCurrency, getDefaultCurrency, getAccountTypeColor, cn } from '../utils/format';
 import toast from 'react-hot-toast';
 
+const CARD_DEFAULTS = { credit_limit: null, statement_day: null, due_days: 21, min_payment_percent: 5 };
 const accountIcons: Record<string, any> = { checking: Wallet, savings: PiggyBank, credit: CreditCard, investment: TrendingUp, cash: Building2 };
 
 export function AccountsPage() {
@@ -21,6 +23,7 @@ export function AccountsPage() {
   const [showModal, setShowModal] = useState(false);
   const [editing, setEditing] = useState<Account | null>(null);
   const [paying, setPaying] = useState<Account | null>(null);
+  const [editingStatement, setEditingStatement] = useState<Account | null>(null);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const { register, handleSubmit: formSubmit, reset, watch, formState: { errors } } = useForm<AccountForm>({
@@ -39,8 +42,8 @@ export function AccountsPage() {
 
   useEffect(() => { load(); }, [load]);
 
-  const openCreate = () => { setEditing(null); reset({ name: '', type: 'checking', balance: 0, currency: getDefaultCurrency(), icon: '', color: '' }); setShowModal(true); };
-  const openEdit = (a: Account) => { setEditing(a); reset({ name: a.name, type: a.type, balance: a.balance, currency: a.currency, icon: a.icon || '', color: a.color || '' }); setShowModal(true); };
+  const openCreate = () => { setEditing(null); reset({ name: '', type: 'checking', balance: 0, currency: getDefaultCurrency(), icon: '', color: '', ...CARD_DEFAULTS }); setShowModal(true); };
+  const openEdit = (a: Account) => { setEditing(a); reset({ name: a.name, type: a.type, balance: a.balance, currency: a.currency, icon: a.icon || '', color: a.color || '', credit_limit: a.credit_limit, statement_day: a.statement_day, due_days: a.due_days, min_payment_percent: a.min_payment_percent }); setShowModal(true); };
 
   const onSubmit = async (data: AccountForm) => {
     try {
@@ -100,6 +103,7 @@ export function AccountsPage() {
                     </div>
                   </div>
                   <p className="text-2xl font-bold text-surface-900 dark:text-surface-100 mb-4">{formatCurrency(account.balance, account.currency)}</p>
+                  {account.type === 'credit' && <CardStatement account={account} onEditCard={() => openEdit(account)} onEditStatement={() => setEditingStatement(account)} />}
                   <div className="flex items-center justify-between pt-3 border-t border-surface-100 dark:border-surface-700">
                     <div className="flex gap-2">
                       {['credit', 'loan'].includes(account.type) && <button onClick={() => setPaying(account)} className="text-xs text-primary-600 dark:text-primary-400 hover:text-primary-700 dark:hover:text-primary-300 font-medium">{account.type === 'credit' ? 'Pay card' : 'Pay loan'}</button>}
@@ -123,6 +127,8 @@ export function AccountsPage() {
       )}
 
       <PayAccountModal account={paying} onClose={() => setPaying(null)} onPaid={() => { setPaying(null); load(); }} />
+
+      <StatementModal account={editingStatement} onClose={() => setEditingStatement(null)} onSaved={() => { setEditingStatement(null); load(); }} />
 
       <Modal isOpen={showModal} onClose={() => setShowModal(false)} title={editing ? 'Edit Account' : 'New Account'}>
         <form onSubmit={formSubmit(onSubmit)} className="space-y-4">
@@ -153,6 +159,30 @@ export function AccountsPage() {
               {['credit', 'loan'].includes(watch('type')) && <p className="text-xs text-surface-500 dark:text-surface-400 mt-1">Enter money you owe as a negative number.</p>}
             </div>
           </div>
+          {watch('type') === 'credit' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label htmlFor="card-credit_limit" className="input-label">Credit limit</label>
+                <input id="card-credit_limit" type="number" step="0.01" min="0" {...register('credit_limit', { shouldUnregister: true })} className="input-field" placeholder="Optional" />
+                {errors.credit_limit && <p className="text-xs text-red-500 mt-1">{errors.credit_limit.message}</p>}
+              </div>
+              <div>
+                <label htmlFor="card-statement_day" className="input-label">Statement day of month</label>
+                <input id="card-statement_day" type="number" min="1" max="31" {...register('statement_day', { shouldUnregister: true })} className="input-field" placeholder="e.g. 5" />
+                {errors.statement_day && <p className="text-xs text-red-500 mt-1">{errors.statement_day.message}</p>}
+              </div>
+              <div>
+                <label htmlFor="card-due_days" className="input-label">Days until payment is due</label>
+                <input id="card-due_days" type="number" min="1" max="28" {...register('due_days', { shouldUnregister: true })} className="input-field" />
+                {errors.due_days && <p className="text-xs text-red-500 mt-1">{errors.due_days.message}</p>}
+              </div>
+              <div>
+                <label htmlFor="card-min_payment_percent" className="input-label">Minimum payment (%)</label>
+                <input id="card-min_payment_percent" type="number" step="0.01" min="0" max="100" {...register('min_payment_percent', { shouldUnregister: true })} className="input-field" />
+                {errors.min_payment_percent && <p className="text-xs text-red-500 mt-1">{errors.min_payment_percent.message}</p>}
+              </div>
+            </div>
+          )}
           <div>
             <label className="input-label">Currency</label>
             <select {...register('currency')} className="select-field">

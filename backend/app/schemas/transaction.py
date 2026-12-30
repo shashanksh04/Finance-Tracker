@@ -9,6 +9,15 @@ def _blank_to_none(value):
     return value
 
 
+class SplitShare(BaseModel):
+    category_id: Optional[str] = None
+    amount: FiniteFloat = Field(..., gt=0, lt=1e12)
+
+    @field_validator("category_id", mode="before")
+    @classmethod
+    def _empty_string_to_none(cls, v):
+        return _blank_to_none(v)
+
 class TransactionCreate(BaseModel):
     account_id: str
     to_account_id: Optional[str] = None  # transfers only
@@ -20,7 +29,8 @@ class TransactionCreate(BaseModel):
     date: Date
     notes: Optional[str] = None
     tags: Optional[List[str]] = None
-    is_split: bool = False
+    # Shares by category, adding up to amount; category_id is then ignored.
+    splits: Optional[List[SplitShare]] = Field(default=None, max_length=20)
 
     @field_validator("to_account_id", "category_id", "merchant", "notes", mode="before")
     @classmethod
@@ -38,11 +48,20 @@ class TransactionUpdate(BaseModel):
     date: Optional[Date] = None
     notes: Optional[str] = Field(default=None, max_length=2000)
     tags: Optional[List[str]] = None
+    # Left out: unchanged. Empty: no longer split.
+    splits: Optional[List[SplitShare]] = Field(default=None, max_length=20)
 
     @field_validator("account_id", "to_account_id", "category_id", "merchant", "notes", mode="before")
     @classmethod
     def _empty_strings_to_none(cls, v):
         return _blank_to_none(v)
+
+class SplitShareResponse(BaseModel):
+    category_id: Optional[str] = None
+    category_name: Optional[str] = None
+    category_icon: Optional[str] = None
+    category_color: Optional[str] = None
+    amount: float
 
 class TransactionResponse(BaseModel):
     id: str
@@ -62,6 +81,7 @@ class TransactionResponse(BaseModel):
     merchant: Optional[str] = None
     date: Date
     is_recurring: bool
+    splits: List[SplitShareResponse] = []
     notes: Optional[str] = None
     tags: Optional[List[str]] = None
     created_at: datetime

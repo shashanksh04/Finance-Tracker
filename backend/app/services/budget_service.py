@@ -5,6 +5,7 @@ from datetime import date, datetime, timedelta, timezone
 from app.models.budget import Budget
 from app.models.transaction import Transaction
 from app.schemas.budget import BudgetCreate, BudgetUpdate
+from app.services.splits import LINE_AMOUNT, LINE_CATEGORY, by_category
 from app.services.ownership import require_owned_category
 from app.services.updates import apply_changes
 from fastapi import HTTPException, status
@@ -39,6 +40,20 @@ def current_budget_window(budget: Budget, today: date) -> tuple[date, date]:
     if budget.start_date and day < budget.start_date:
         day = budget.start_date
     return budget_window(budget.period, day)
+
+
+def unspent_carry(budget: Budget, before: date, spent_by_period: dict[date, float]) -> float:
+    """Money left over from the budget's periods that ended by `before`.
+
+    Leftovers build up from period to period. Overspending uses up what was
+    carried in, but never counts against the next period.
+    """
+    carried = 0.0
+    start, end = budget_window(budget.period, budget.start_date)
+    while start < before:
+        carried = max(0.0, round(carried + float(budget.amount) - spent_by_period.get(start, 0.0), 2))
+        start, end = budget_window(budget.period, end)
+    return carried
 
 
 class BudgetService:
@@ -146,6 +161,34 @@ class BudgetService:
         )
         return await self.with_spending(list(result.unique().scalars().all()))
 
+    async def _carried_over(self, windows: list[tuple[Budget, date, date]]) -> dict[str, float]:
+        """Unspent money brought into the current period, by budget id, for budgets that roll over."""
+        rolling = [(b, start) for b, start, _ in windows
+                   if b.rollover and budget_window(b.period, b.start_date)[0] < start]
+        if not rolling:
+            return {}
+        result = await self.db.execute(
+            by_category(select(LINE_CATEGORY.label("category_id"), Transaction.date, func.sum(LINE_AMOUNT).label("total")))
+            .where(
+                Transaction.user_id == rolling[0][0].user_id,
+                Transaction.type == "expense",
+                Transaction.date >= min(budget_window(b.period, b.start_date)[0] for b, _ in rolling),
+                Transaction.date < max(start for _, start in rolling),
+                Transaction.deleted_at.is_(None),
+            )
+            .group_by(LINE_CATEGORY, Transaction.date)
+        )
+        days = result.all()
+        carried = {}
+        for budget, current_start in rolling:
+            spent_by_period: dict[date, float] = {}
+            for row in days:
+                if not budget.category_id or row.category_id == budget.category_id:
+                    start, _ = budget_window(budget.period, row.date)
+                    spent_by_period[start] = spent_by_period.get(start, 0.0) + float(row.total)
+            carried[budget.id] = unspent_carry(budget, current_start, spent_by_period)
+        return carried
+
     async def with_spending(self, budgets: list[Budget]) -> list[dict]:
         if not budgets:
             return []
@@ -161,16 +204,16 @@ class BudgetService:
             if not cat_ids:
                 continue
             by_range = await self.db.execute(
-                select(Transaction.category_id, func.coalesce(func.sum(Transaction.amount), 0).label("total"))
+                by_category(select(LINE_CATEGORY.label("category_id"), func.coalesce(func.sum(LINE_AMOUNT), 0).label("total")))
                 .where(
                     Transaction.user_id == user_id,
                     Transaction.type == "expense",
                     Transaction.date >= r_start,
                     Transaction.date < r_end,
                     Transaction.deleted_at.is_(None),
-                    Transaction.category_id.in_(cat_ids),
+                    LINE_CATEGORY.in_(cat_ids),
                 )
-                .group_by(Transaction.category_id)
+                .group_by(LINE_CATEGORY)
             )
             for row in by_range.all():
                 spent_map[(row.category_id, r_start, r_end)] = float(row.total)
@@ -191,14 +234,17 @@ class BudgetService:
             )
             uncat_spent_map[(r_start, r_end)] = float(row.scalar() or 0)
 
+        carried_over = await self._carried_over(result)
         enriched = []
         for budget, start, end in result:
             if budget.category_id:
                 spent = spent_map.get((budget.category_id, start, end), 0)
             else:
                 spent = uncat_spent_map.get((start, end), 0)
-            remaining = float(budget.amount) - spent
-            percentage = (spent / float(budget.amount) * 100) if float(budget.amount) > 0 else 0
+            carried = carried_over.get(budget.id, 0.0)
+            available = float(budget.amount) + carried
+            remaining = available - spent
+            percentage = (spent / available * 100) if available > 0 else 0
             cat_name = None
             cat_icon = None
             cat_color = None
@@ -221,6 +267,8 @@ class BudgetService:
                 "rollover": budget.rollover,
                 "created_at": budget.created_at.isoformat() if budget.created_at else None,
                 "updated_at": budget.updated_at.isoformat() if budget.updated_at else None,
+                "carried_over": carried,
+                "available": round(available, 2),
                 "spent": round(spent, 2),
                 "remaining": round(remaining, 2),
                 "percentage": round(percentage, 1),

@@ -20,6 +20,9 @@ function getStoredTokens(): AuthTokens | null {
 let isAuthClearing = false;
 let pendingRefresh: Promise<AuthTokens | null> | null = null;
 
+/** Whether the server turned the sign-in down, rather than being out of reach or restarting. */
+export const isSignInRejected = (err: any) => [401, 403].includes(err?.response?.status);
+
 function clearAuth() {
   if (isAuthClearing) return;
   isAuthClearing = true;
@@ -47,7 +50,8 @@ async function refreshTokens(): Promise<AuthTokens | null> {
         localStorage.setItem('auth-storage', JSON.stringify(stored));
       } catch {}
       return data as AuthTokens;
-    } catch {
+    } catch (err) {
+      if (!isSignInRejected(err)) throw err;
       clearAuth();
       return null;
     } finally {
@@ -106,6 +110,8 @@ export const accountsApi = {
   getSummary: (id: string) => api.get(`/accounts/${id}/summary`),
   create: (data: any) => api.post('/accounts/', data),
   update: (id: string, data: any) => api.put(`/accounts/${id}`, data),
+  updateStatement: (id: string, data: { statement_date: string; balance?: number; min_payment?: number; due_date?: string }) =>
+    api.put(`/accounts/${id}/statement`, data),
   delete: (id: string) => api.delete(`/accounts/${id}`),
 };
 
@@ -185,6 +191,13 @@ export const alertsApi = {
   updatePreference: (type: string, data: any) =>
     api.put(`/alerts/preferences/${type}`, data),
   generate: () => api.post('/alerts/generate'),
+};
+
+export const pushApi = {
+  getKey: () => api.get('/push/key'),
+  subscribe: (device: { endpoint: string; p256dh: string; auth: string }) => api.post('/push/subscribe', device),
+  unsubscribe: (endpoint: string) => api.post('/push/unsubscribe', { endpoint }),
+  test: () => api.post('/push/test'),
 };
 
 export const billsApi = {

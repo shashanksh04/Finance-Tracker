@@ -88,7 +88,7 @@ export function BudgetsPage() {
               <div className="flex items-end justify-between mb-3">
                 <div>
                   <p className="text-2xl font-bold text-surface-900 dark:text-surface-100">{formatCurrency(budget.spent)}</p>
-                  <p className="text-xs text-surface-500 dark:text-surface-400">of {formatCurrency(budget.amount)}</p>
+                  <p className="text-xs text-surface-500 dark:text-surface-400">of {formatCurrency(budget.available)}</p>
                 </div>
                 <span className={cn('text-sm font-semibold', budget.remaining >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400')}>
                   {budget.remaining >= 0 ? formatCurrency(budget.remaining) : `-${formatCurrency(Math.abs(budget.remaining))}`}
@@ -101,6 +101,9 @@ export function BudgetsPage() {
                   style={{ width: `${Math.min(budget.percentage, 100)}%` }} />
               </div>
               <p className="text-xs text-surface-500 dark:text-surface-400 mt-2">{budget.percentage}% used</p>
+              {budget.carried_over > 0 && (
+                <p className="text-xs text-surface-500 dark:text-surface-400 mt-1">Includes {formatCurrency(budget.carried_over)} carried over</p>
+              )}
 
               {budget.percentage > 90 && (
                 <div className="flex items-center gap-1.5 mt-3 p-2 bg-red-50 dark:bg-red-900/30 rounded-lg">
@@ -159,8 +162,11 @@ export function BudgetsPage() {
           </div>
           <label className="flex items-center gap-2">
             <input type="checkbox" {...register('rollover')} className="rounded border-surface-300 dark:border-surface-600 text-primary-600 dark:text-primary-400" />
-            <span className="text-sm text-surface-700 dark:text-surface-300">Rollover unused budget to next period</span>
+            <span className="text-sm text-surface-700 dark:text-surface-300">Carry unspent money into the next period</span>
           </label>
+          <p className="text-xs text-surface-500 dark:text-surface-400">
+            Unspent money adds up from the start date, using the current budget amount. Overspending is not carried over.
+          </p>
           <div className="flex justify-end gap-3 pt-2">
             <button type="button" onClick={() => setShowModal(false)} className="btn-secondary">Cancel</button>
             <button type="submit" className="btn-primary">{editing ? 'Update' : 'Create'}</button>

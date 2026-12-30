@@ -1,0 +1,73 @@
+"""Split transactions: one purchase counted under several categories.
+
+A split purchase is still a single transaction, so balances and totals read it
+as usual. Only its category is replaced, by shares that add up to its amount.
+Anything that totals by category must go through `by_category`, summing
+LINE_AMOUNT and grouping by LINE_CATEGORY.
+"""
+from decimal import Decimal
+
+from fastapi import HTTPException
+from sqlalchemy import Select, case, delete, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.category import Category
+from app.models.transaction import Transaction
+from app.models.transaction_split import TransactionSplit
+
+# A split transaction gives one row per share; any other gives itself.
+LINE_AMOUNT = func.coalesce(TransactionSplit.amount, Transaction.amount)
+LINE_CATEGORY = case((TransactionSplit.id.is_not(None), TransactionSplit.category_id), else_=Transaction.category_id)
+
+
+def by_category(query: Select) -> Select:
+    return query.select_from(Transaction).outerjoin(TransactionSplit, TransactionSplit.transaction_id == Transaction.id)
+
+
+def in_category(category_id: str):
+    """Matches transactions that are wholly or partly in a category."""
+    return or_(
+        Transaction.category_id == category_id,
+        Transaction.id.in_(select(TransactionSplit.transaction_id).where(TransactionSplit.category_id == category_id)),
+    )
+
+
+def check_shares(shares: list[tuple[str | None, float]], total) -> list[tuple[str | None, Decimal]]:
+    """Shares rounded to cents, or a 422 when they don't make up the total."""
+    cent = Decimal("0.01")
+    rounded = [(category_id, Decimal(str(amount)).quantize(cent)) for category_id, amount in shares]
+    if len(rounded) < 2:
+        raise HTTPException(status_code=422, detail="A split needs at least two categories")
+    if any(amount <= 0 for _, amount in rounded):
+        raise HTTPException(status_code=422, detail="Each part of a split must be greater than 0")
+    total = Decimal(str(total)).quantize(cent)
+    if (added := sum(amount for _, amount in rounded)) != total:
+        raise HTTPException(status_code=422, detail=f"The split adds up to {added}, but the transaction is {total}")
+    return rounded
+
+
+async def replace_shares(db: AsyncSession, transaction_id: str, shares: list[tuple[str | None, Decimal]]) -> None:
+    await db.execute(delete(TransactionSplit).where(TransactionSplit.transaction_id == transaction_id))
+    db.add_all(
+        TransactionSplit(transaction_id=transaction_id, category_id=category_id, amount=amount, position=i)
+        for i, (category_id, amount) in enumerate(shares)
+    )
+
+
+async def load_shares(db: AsyncSession, transaction_ids: list[str]) -> dict[str, list[dict]]:
+    """Shares with their category's name, icon and color, by transaction id."""
+    found: dict[str, list[dict]] = {}
+    if not transaction_ids:
+        return found
+    rows = await db.execute(
+        select(TransactionSplit, Category.name, Category.icon, Category.color)
+        .outerjoin(Category, Category.id == TransactionSplit.category_id)
+        .where(TransactionSplit.transaction_id.in_(transaction_ids))
+        .order_by(TransactionSplit.position)
+    )
+    for split, name, icon, color in rows.all():
+        found.setdefault(split.transaction_id, []).append({
+            "category_id": split.category_id, "category_name": name, "category_icon": icon,
+            "category_color": color, "amount": float(split.amount),
+        })
+    return found

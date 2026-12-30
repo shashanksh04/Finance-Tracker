@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { accountsApi, transactionsApi, toList } from '../services/api';
 import { Account } from '../types';
 import { Modal } from './ui/Modal';
-import { formatCurrency, getErrorMessage, todayISO } from '../utils/format';
+import { cn, formatCurrency, getErrorMessage, todayISO } from '../utils/format';
 import toast from 'react-hot-toast';
 
 interface PayAccountModalProps {
@@ -24,7 +24,7 @@ export function PayAccountModal({ account, onClose, onPaid }: PayAccountModalPro
     let cancelled = false;
     setSources(null);
     setFromId('');
-    setAmount(account.balance < 0 ? String(-account.balance) : '');
+    setAmount(account.statement?.amount_due ? String(account.statement.amount_due) : account.balance < 0 ? String(-account.balance) : '');
     setDate(todayISO());
     accountsApi.getAll().then(({ data }) => {
       if (cancelled) return;
@@ -50,6 +50,12 @@ export function PayAccountModal({ account, onClose, onPaid }: PayAccountModalPro
       onPaid();
     } catch (err: any) { toast.error(getErrorMessage(err, 'Failed to record payment')); } finally { setSaving(false); }
   };
+
+  const choices = account?.statement?.amount_due ? [
+    { label: 'Amount due', value: account.statement.amount_due },
+    { label: 'Minimum', value: account.statement.min_due },
+    { label: 'Full balance', value: -account.balance },
+  ].filter((c) => c.value > 0) : [];
 
   return (
     <Modal isOpen={!!account} onClose={onClose} title={account ? `Pay ${account.name}` : ''}>
@@ -77,6 +83,17 @@ export function PayAccountModal({ account, onClose, onPaid }: PayAccountModalPro
               <input id="pay-date" type="date" value={date} onChange={(e) => setDate(e.target.value)} className="input-field" required />
             </div>
           </div>
+          {choices.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {choices.map((c) => (
+                <button key={c.label} type="button" aria-pressed={Number(amount) === c.value} onClick={() => setAmount(String(c.value))}
+                  className={cn('px-3 py-1.5 rounded-lg text-xs font-medium border', Number(amount) === c.value
+                    ? 'border-primary-500 text-primary-600 dark:text-primary-400' : 'border-surface-200 dark:border-surface-700 text-surface-600 dark:text-surface-400')}>
+                  {c.label} {formatCurrency(c.value, account.currency)}
+                </button>
+              ))}
+            </div>
+          )}
           <div className="flex justify-end gap-3 pt-2">
             <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
             <button type="submit" disabled={saving || !fromId} className="btn-primary disabled:opacity-50">Record payment</button>

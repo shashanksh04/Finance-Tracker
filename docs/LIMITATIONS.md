@@ -53,8 +53,12 @@ None known.
 ## 4. Not implemented
 
 - **Transfer extras.** Transfers work between two accounts in the same currency. There are no
-  recurring or imported transfers, no exchange rates, and no card statements, due dates, minimum
-  payments or credit limits (`plans.md` describes the statement design).
+  recurring or imported transfers, and no exchange rates.
+- **Where splits can be made.** Only on the Transactions page: not for recurring, imported, scanned or
+  voice entries until they are saved, nor through the copilot. `/api/sync` does not carry the shares,
+  so changing a split transaction's amount through sync turns it back into a single category.
+- **Card statements are calculated.** Interest and bank fees count only once entered as transactions,
+  the minimum is a percentage estimate, and only the latest closed statement is kept.
 - **Weekly budget period.** The endpoint accepts `weekly` and the UI offers it, but until v1.1.0
   it raised `NameError: name 'timedelta' is not defined`. **Fixed in v1.1.0.** No production user
   has a weekly budget, so the fix is unexercised against real data.
@@ -111,6 +115,10 @@ Consequences:
 
 Stated plainly so they are not mistaken for working features:
 
+- **iPhone notifications.** Encryption matches the published standard and the app side was tested in
+  Chromium. In the iPhone simulator the app installs and asks for permission, but the simulator's own
+  notification service does not stay running, so nothing has been delivered through Apple to a real iPhone. Alerts are created every
+  12 hours counted from when the server started, so notifications can arrive at any hour.
 - **Voice on the Raspberry Pi.** Speech has been tested end to end on a Mac with synthetic voices
   (24 short clips), not on the Pi and not with a person at a real microphone. If it is slow there,
   set `WHISPER_MODEL=tiny.en`, which mishears more.

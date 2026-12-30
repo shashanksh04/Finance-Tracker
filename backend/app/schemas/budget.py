@@ -33,6 +33,8 @@ class BudgetResponse(BaseModel):
     rollover: bool
     created_at: datetime
     updated_at: Optional[datetime] = None
+    carried_over: float = 0  # unspent money from earlier periods, if the budget rolls over
+    available: float = 0  # amount + carried_over: what remaining and percentage are based on
     spent: float = 0
     remaining: float = 0
     percentage: float = 0

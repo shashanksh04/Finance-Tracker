@@ -5,6 +5,7 @@ import { User, Lock, Bell, Palette, LogOut, Save, DollarSign, Sun, Moon } from '
 import { useAuthStore } from '../store/authStore';
 import { useThemeStore } from '../store/themeStore';
 import { authApi } from '../services/api';
+import { PushSettings } from '../components/PushSettings';
 import { PageHeader } from '../components/ui/PageHeader';
 import { CURRENCIES } from '../utils/format';
 import { profileSchema, passwordSchema, ProfileForm, PasswordForm } from '../utils/validation';
@@ -74,7 +75,7 @@ export function SettingsPage() {
       <PageHeader title="Settings" subtitle="Manage your account and preferences" />
 
       <div className="flex flex-col lg:flex-row gap-6">
-        <div className="w-56 flex-shrink-0">
+        <div className="w-full lg:w-56 flex-shrink-0">
           <div className="card p-2 space-y-1">
             {tabs.map((tab) => (
               <button key={tab.id} onClick={() => setActiveTab(tab.id)}
@@ -183,6 +184,8 @@ export function SettingsPage() {
           )}
 
           {activeTab === 'notifications' && (
+            <>
+            <PushSettings />
             <div className="card p-6">
               <h3 className="text-lg font-semibold text-surface-900 dark:text-surface-100 mb-6">Notification Preferences</h3>
               <p className="text-sm text-surface-500 dark:text-surface-400 mb-4">Configure your alert preferences in the Alerts page.</p>
@@ -190,6 +193,7 @@ export function SettingsPage() {
                 <Bell className="w-4 h-4" /> Go to Alert Preferences
               </button>
             </div>
+            </>
           )}
 
           {activeTab === 'appearance' && (

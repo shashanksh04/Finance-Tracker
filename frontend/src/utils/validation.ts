@@ -18,6 +18,8 @@ export const registerSchema = z.object({
 });
 export type RegisterForm = z.infer<typeof registerSchema>;
 
+const blankToNull = (v: unknown) => (v === '' ? null : v);
+
 export const accountSchema = z.object({
   name: z.string().trim().min(1, 'Account name is required').max(100, 'Name too long'),
   type: z.enum(['checking', 'savings', 'credit', 'investment', 'cash', 'loan', 'other']),
@@ -25,6 +27,11 @@ export const accountSchema = z.object({
   currency: z.string().trim().min(1, 'Currency is required').max(8),
   icon: z.string().trim().max(32).optional(),
   color: z.string().trim().max(16).optional(),
+  // Credit cards only; left out for other accounts.
+  credit_limit: z.preprocess(blankToNull, z.coerce.number().positive('Limit must be positive').max(1e12).nullish()),
+  statement_day: z.preprocess(blankToNull, z.coerce.number().int('Enter a day from 1 to 31').min(1, 'Enter a day from 1 to 31').max(31, 'Enter a day from 1 to 31').nullish()),
+  due_days: z.coerce.number().int('Enter 1 to 28 days').min(1, 'Enter 1 to 28 days').max(28, 'Enter 1 to 28 days').optional(),
+  min_payment_percent: z.coerce.number().positive('Enter a percentage').max(100, 'Enter a percentage').optional(),
 });
 export type AccountForm = z.infer<typeof accountSchema>;
 

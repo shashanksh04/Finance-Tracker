@@ -14,6 +14,8 @@ import { LoadingSpinner } from '../components/ui/LoadingSpinner';
 import { formatCurrency, formatDate, cn, getErrorMessage, todayISO } from '../utils/format';
 import { withCurrentAccount, withCurrentCategory } from '../utils/formOptions';
 import { amountStyle } from '../utils/transactions';
+import { resolveSplit, splitLabel, SplitRow } from '../utils/splits';
+import { SplitEditor } from '../components/SplitEditor';
 import toast from 'react-hot-toast';
 
 export function TransactionsPage() {
@@ -32,6 +34,10 @@ export function TransactionsPage() {
   });
   const txnType = watchForm('type');
   const isTransfer = txnType === 'transfer';
+  const [splitRows, setSplitRows] = useState<SplitRow[] | null>(null);
+  const [splitError, setSplitError] = useState('');
+  const changeSplit = (rows: SplitRow[] | null) => { setSplitRows(rows); setSplitError(''); };
+  const changeType = (type: Transaction['type']) => { setValue('type', type); setValue('category_id', ''); changeSplit(null); };
   const [ocrScan, setOcrScan] = useState<{ amount: number; description: string; merchant: string; date: string; account_id: string; category_id: string } | null>(null);
   const [scanning, setScanning] = useState(false);
   const [showImport, setShowImport] = useState(false);
@@ -57,10 +63,13 @@ export function TransactionsPage() {
     return () => abort.abort();
   }, []);
 
-  const openCreate = () => { setEditing(null); reset({ account_id: accounts[0]?.id || '', to_account_id: '', category_id: '', amount: 0, type: 'expense', description: '', merchant: '', date: todayISO() }); setShowModal(true); };
-  const openEdit = (txn: Transaction) => { setEditing(txn); reset({ account_id: txn.account_id, to_account_id: txn.to_account_id || '', category_id: txn.category_id || '', amount: txn.amount, type: txn.type, description: txn.description, merchant: txn.merchant || '', date: txn.date }); setShowModal(true); };
+  const openCreate = () => { setEditing(null); changeSplit(null); reset({ account_id: accounts[0]?.id || '', to_account_id: '', category_id: '', amount: 0, type: 'expense', description: '', merchant: '', date: todayISO() }); setShowModal(true); };
+  const openEdit = (txn: Transaction) => { setEditing(txn); changeSplit(txn.splits?.length ? txn.splits.map((s) => ({ ...s, category_id: s.category_id || '', amount: String(s.amount) })) : null); reset({ account_id: txn.account_id, to_account_id: txn.to_account_id || '', category_id: txn.category_id || '', amount: txn.amount, type: txn.type, description: txn.description, merchant: txn.merchant || '', date: txn.date }); setShowModal(true); };
 
-  const onSubmit = async (data: TransactionForm) => {
+  const onSubmit = async (form: TransactionForm) => {
+    const split = splitRows && !isTransfer ? resolveSplit(splitRows, form.amount) : { shares: [] };
+    if ('error' in split) { setSplitError(split.error); return; }
+    const data = { ...form, category_id: split.shares.length ? '' : form.category_id, splits: split.shares };
     try {
       if (editing) {
         await transactionsApi.update(editing.id, data);
@@ -132,7 +141,7 @@ export function TransactionsPage() {
     { key: 'description', header: 'Description', render: (t: Transaction) => (
       <div><p className="font-medium text-surface-900 dark:text-surface-100">{t.description || 'No description'}</p>{t.merchant && <p className="text-xs text-surface-500 dark:text-surface-400">{t.merchant}</p>}</div>
     )},
-    { key: 'category', header: 'Category', render: (t: Transaction) => t.type === 'transfer' ? <span className="badge-neutral">Transfer</span> : t.category_name ? <span className="badge-neutral">{t.category_name}</span> : <span className="text-surface-400 dark:text-surface-500 text-xs">Uncategorized</span> },
+    { key: 'category', header: 'Category', render: (t: Transaction) => t.type === 'transfer' ? <span className="badge-neutral">Transfer</span> : t.splits?.length ? <span className="text-xs text-surface-600 dark:text-surface-400"><span className="badge-neutral">Split</span> {splitLabel(t.splits)}</span> : t.category_name ? <span className="badge-neutral">{t.category_name}</span> : <span className="text-surface-400 dark:text-surface-500 text-xs">Uncategorized</span> },
     { key: 'account', header: 'Account', render: (t: Transaction) => <span className="text-sm text-surface-600 dark:text-surface-400">{t.type === 'transfer' ? `${t.account_name} → ${t.to_account_name || 'Unknown'}` : t.account_name}</span> },
     { key: 'amount', header: 'Amount', render: (t: Transaction) => {
       const { sign, className } = amountStyle(t, filters.account_id);
@@ -184,11 +193,11 @@ export function TransactionsPage() {
             <div>
               <label className="input-label">Type</label>
               <div className="flex rounded-xl border border-surface-300 dark:border-surface-600 overflow-hidden">
-                <button type="button" onClick={() => { setValue('type', 'income'); setValue('category_id', ''); }}
+                <button type="button" onClick={() => changeType('income')}
                   className={`flex-1 py-2 text-sm font-medium transition-colors ${txnType === 'income' ? 'bg-emerald-500 text-white' : 'bg-transparent text-surface-600 dark:text-surface-400'}`}>Income</button>
-                <button type="button" onClick={() => { setValue('type', 'expense'); setValue('category_id', ''); }}
+                <button type="button" onClick={() => changeType('expense')}
                   className={`flex-1 py-2 text-sm font-medium transition-colors ${txnType === 'expense' ? 'bg-red-500 text-white' : 'bg-transparent text-surface-600 dark:text-surface-400'}`}>Expense</button>
-                <button type="button" onClick={() => { setValue('type', 'transfer'); setValue('category_id', ''); }}
+                <button type="button" onClick={() => changeType('transfer')}
                   className={`flex-1 py-2 text-sm font-medium transition-colors ${txnType === 'transfer' ? 'bg-primary-500 text-white' : 'bg-transparent text-surface-600 dark:text-surface-400'}`}>Transfer</button>
               </div>
             </div>
@@ -214,8 +223,14 @@ export function TransactionsPage() {
               {withCurrentAccount(accounts, editing?.to_account_id, editing?.to_account_name).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
             </select>
             {errors.to_account_id && <p className="text-xs text-red-500 mt-1">{errors.to_account_id.message}</p>}
-          </div> : <div>
-            <label className="input-label">Category</label>
+          </div> : splitRows ? <SplitEditor rows={splitRows} total={Number(watchForm('amount'))} error={splitError} onChange={changeSplit}
+            categories={categories.filter((c) => c.type === txnType)}
+            onCancel={() => { setValue('category_id', splitRows[0].category_id); changeSplit(null); }} /> : <div>
+            <div className="flex items-center justify-between">
+              <label className="input-label">Category</label>
+              <button type="button" onClick={() => changeSplit([{ category_id: watchForm('category_id') || '', amount: '', ...(editing?.category_id === watchForm('category_id') && { category_name: editing?.category_name, category_icon: editing?.category_icon }) }, { category_id: '', amount: '' }])}
+                className="text-xs text-primary-600 dark:text-primary-400 font-medium">Split</button>
+            </div>
             <select {...register('category_id')} className="select-field">
               <option value="">No category</option>
               {withCurrentCategory((categories || []).filter((c) => c.type === txnType), editing?.type === txnType ? editing : null).map((c) => (

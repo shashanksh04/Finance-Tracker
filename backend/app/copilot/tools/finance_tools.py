@@ -9,6 +9,7 @@ from app.models.bill import Bill
 from app.models.goal import Goal
 from app.models.account import Account
 from app.services.analysis_service import AnalysisService
+from app.services.splits import LINE_AMOUNT, LINE_CATEGORY, by_category, in_category, load_shares
 from app.core.currency import get_currency_symbol
 
 
@@ -71,15 +72,15 @@ async def get_spending_by_category(
     if category_name:
         cat = await _find_by_name(db, Category, user_id, category_name)
         if cat:
-            where.append(Transaction.category_id == cat.id)
+            where.append(LINE_CATEGORY == cat.id)
         else:
             return {"error": f"Category '{category_name}' not found", "items": []}
 
-    query = select(
-        Transaction.category_id,
-        func.coalesce(func.sum(Transaction.amount), 0).label("total"),
-        func.count(Transaction.id).label("count"),
-    ).where(and_(*where)).group_by(Transaction.category_id)
+    query = by_category(select(
+        LINE_CATEGORY.label("category_id"),
+        func.coalesce(func.sum(LINE_AMOUNT), 0).label("total"),
+        func.count(Transaction.id.distinct()).label("count"),
+    )).where(and_(*where)).group_by(LINE_CATEGORY)
     result = await db.execute(query)
     rows = result.all()
 
@@ -131,11 +132,12 @@ async def get_budget_health(
         results.append({
             "category": b["category_name"] or "Overall",
             "period": b["period"],
-            "budgeted": b["amount"],
+            "budgeted": b["available"],
+            "carried_over": b["carried_over"],
             "spent": b["spent"],
             "remaining": b["remaining"],
             "percentage": pct,
-            "formatted_budgeted": f"{sym}{b['amount']:.2f}",
+            "formatted_budgeted": f"{sym}{b['available']:.2f}",
             "formatted_spent": f"{sym}{b['spent']:.2f}",
             "formatted_remaining": f"{sym}{b['remaining']:.2f}",
             "status": "over" if pct > 100 else "warning" if pct > 80 else "on_track",
@@ -156,7 +158,7 @@ async def get_recent_transactions(
     if category:
         cat = await _find_by_name(db, Category, user_id, category)
         if cat:
-            where.append(Transaction.category_id == cat.id)
+            where.append(in_category(cat.id))
     if merchant:
         esc_m = _escape_like(merchant.lower())
         where.append(func.lower(Transaction.merchant).ilike(f"%{esc_m}%", escape="\\"))
@@ -164,6 +166,7 @@ async def get_recent_transactions(
     query = select(Transaction).where(and_(*where)).order_by(Transaction.date.desc()).limit(limit)
     result = await db.execute(query)
     txns = result.scalars().all()
+    shares = await load_shares(db, [t.id for t in txns if t.is_split])
     sym = _currency_symbol(user)
 
     items = []
@@ -177,6 +180,7 @@ async def get_recent_transactions(
             "merchant": t.merchant,
             "date": t.date.isoformat() if t.date else None,
             "category_id": t.category_id,
+            "split": [{"category": x["category_name"] or "Uncategorized", "amount": x["amount"]} for x in shares.get(t.id, [])],
         })
 
     return {"transactions": items, "count": len(items)}
@@ -442,11 +446,11 @@ async def get_income_summary(
     result = await db.execute(query)
     row = result.one()
 
-    cat_query = select(
-        Transaction.category_id,
-        func.coalesce(func.sum(Transaction.amount), 0).label("total"),
-        func.count(Transaction.id).label("count"),
-    ).where(and_(*where)).group_by(Transaction.category_id)
+    cat_query = by_category(select(
+        LINE_CATEGORY.label("category_id"),
+        func.coalesce(func.sum(LINE_AMOUNT), 0).label("total"),
+        func.count(Transaction.id.distinct()).label("count"),
+    )).where(and_(*where)).group_by(LINE_CATEGORY)
     cat_result = await db.execute(cat_query)
     cat_rows = cat_result.all()
 

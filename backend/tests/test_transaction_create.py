@@ -98,6 +98,7 @@ def _fake_txn(**overrides):
         "merchant": "Blue Bottle",
         "date": date(2026, 10, 15),
         "is_recurring": False,
+        "is_split": False,
         "notes": None,
         "tags": None,
         "created_at": None,

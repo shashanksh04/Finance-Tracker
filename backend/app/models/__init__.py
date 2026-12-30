@@ -10,6 +10,8 @@ from app.models.alert import Alert, AlertPreference
 from app.models.bill import Bill
 from app.models.memory import FinancialMemory
 from app.models.login_record import LoginRecord
+from app.models.push_subscription import PushSubscription
+from app.models.transaction_split import TransactionSplit
 
 __all__ = [
     "User",
@@ -25,4 +27,6 @@ __all__ = [
     "Bill",
     "FinancialMemory",
     "LoginRecord",
+    "PushSubscription",
+    "TransactionSplit",
 ]

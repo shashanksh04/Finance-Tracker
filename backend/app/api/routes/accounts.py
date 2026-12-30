@@ -3,7 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.api.deps import get_current_user
 from app.models.user import User
-from app.schemas.account import AccountCreate, AccountUpdate, AccountResponse, AccountSummary
+from app.schemas.account import AccountCreate, AccountUpdate, AccountResponse, AccountSummary, StatementUpdate
 from app.services.account_service import AccountService
 from app.ws.events import notify_dashboard_updated
 from typing import List
@@ -41,6 +41,13 @@ async def get_account_summary(account_id: str, user: User = Depends(get_current_
 async def update_account(account_id: str, data: AccountUpdate, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     service = AccountService(db)
     result = await service.update(user.id, account_id, data)
+    await notify_dashboard_updated(user.id)
+    return result
+
+
+@router.put("/{account_id}/statement", response_model=AccountResponse)
+async def update_statement(account_id: str, data: StatementUpdate, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    result = await AccountService(db).update_statement(user.id, account_id, data)
     await notify_dashboard_updated(user.id)
     return result
 

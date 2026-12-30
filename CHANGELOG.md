@@ -16,9 +16,28 @@ were never given release notes at the time; they are recorded here for the first
   destination, so it never counts as income or spending. Both accounts must use the same currency.
   An existing expense can be turned into a transfer. Adds `transactions.to_account_id` (migration
   `b8d9e0f1a2b3`).
+- **Split transactions** — tap **Split** next to a transaction's category to divide it between
+  several. Budgets, analysis, the dashboard and the copilot count each category's share; the account
+  balance still changes once. Adds the `transaction_splits` table (migration `f2b3c4d5e6a7`).
+- **Card statements** — set a card's statement day and credit limit to see the amount due, due date,
+  minimum payment and credit left. **Pay card** offers the amount due, the minimum or the full
+  balance. **Edit statement** replaces the calculated figures with the bank's own. A new alert warns
+  a week before a card payment is due. Adds columns to `accounts` (migration `e1a2b3c4d5f6`).
+- **iPhone app** — add Finance to the Home Screen from Safari and it opens full screen with its own
+  icon. **Settings → Notifications** turns on notifications for bills, budgets and goals (iOS 16.4 or
+  later, over https). Signing out turns them off for that device. Adds the `push_subscriptions` table
+  (migration `d0f1a2b3c4d5`); no extra keys to set up.
+- **Budget rollover** — the saved setting now works. Money left at the end of a period is added to
+  the next one and builds up from the budget's start date; overspending is not carried. The Budgets
+  page shows what was carried over, and alerts, the dashboard, the advisor and the copilot all use
+  the larger limit. Changing the amount recalculates earlier periods too.
 
 ### Fixed
 
+- **Alerts** — switching an alert type off now works, a dismissed alert no longer returns 12 hours
+  later, and an old alert no longer hides the next bill with the same name.
+- **Staying signed in** — losing the connection while the app opens no longer signs you out.
+- **Phone layout** — the menu closes after choosing a page, and no page is wider than the screen.
 - **Raspberry Pi 5** — one API worker and one Celery process by default, so the speech and receipt
   models load once; model threads leave one core free; PaddleOCR, which crashes on this chip, is no
   longer installed or probed there; downloaded models survive a redeploy (`models` volume); built

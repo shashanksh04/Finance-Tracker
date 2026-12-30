@@ -50,13 +50,16 @@ def generate_alerts():
 
 async def _generate_alerts():
     from sqlalchemy import select
+    from app.services.push_service import PushService, messages_for
     from app.models.user import User
     async with async_session_factory() as db:
-        result = await db.execute(select(User).where(User.is_active == True))
+        result = await db.execute(select(User).where(User.is_active == True, User.deleted_at.is_(None)))
         users = list(result.scalars().all())
-        for user in users:
-            alert_service = AlertService(db)
-            await alert_service.generate_alerts(user.id)
+        new = [(user.id, messages_for(await AlertService(db).generate_alerts(user.id))) for user in users]
+        await db.commit()
+        # After the commit, so a notification never opens the app before its alert exists.
+        for user_id, messages in new:
+            await PushService(db).send(user_id, messages)
         await db.commit()
         print(f"Generated alerts for {len(users)} users")
 

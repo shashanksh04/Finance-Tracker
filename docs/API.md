@@ -101,6 +101,7 @@ documented in [ARCHITECTURE.md](ARCHITECTURE.md#cashflow-projection).
 | `GET` | `/api/accounts/{account_id}` | AccountResponse | — | — |
 | `PUT` | `/api/accounts/{account_id}` | AccountResponse | — | — |
 | `DELETE` | `/api/accounts/{account_id}` | — | — | — |
+| `PUT` | `/api/accounts/{account_id}/statement` | AccountResponse | — | — |
 | `GET` | `/api/accounts/{account_id}/summary` | AccountSummary | — | — |
 | `GET` | `/api/admin/stats` | AdminStatsResponse | — | — |
 | `GET` | `/api/alerts/` |  | unread_only, limit | array |
@@ -173,10 +174,14 @@ documented in [ARCHITECTURE.md](ARCHITECTURE.md#cashflow-projection).
 | `GET` | `/api/transactions/{txn_id}` | TransactionResponse | — | — |
 | `PUT` | `/api/transactions/{txn_id}` | TransactionResponse | — | — |
 | `DELETE` | `/api/transactions/{txn_id}` | — | — | — |
+| `GET` | `/api/push/key` | — | — | — |
+| `POST` | `/api/push/subscribe` | — | — | — |
+| `POST` | `/api/push/test` | — | — | — |
+| `POST` | `/api/push/unsubscribe` | — | — | — |
 | `POST` | `/api/voice/parse` | ParseResponse | — | — |
 | `POST` | `/api/voice/transcribe` | TranscribeResponse | — | — |
 
-TOTAL_OPERATIONS=79
+TOTAL_OPERATIONS=84
 
 ## WebSocket
 

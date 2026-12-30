@@ -7,7 +7,7 @@ from slowapi.middleware import SlowAPIMiddleware
 from app.core.config import settings
 from app.core.redis import close_redis
 from app.core.authenticated_static import AuthenticatedStaticFiles
-from app.api.routes import auth, accounts, categories, category_rules, transactions, budgets, recurring, goals, alerts, bills, memories, analysis, copilot, ocr, import_routes, ws, sync, admin, voice
+from app.api.routes import auth, accounts, categories, category_rules, transactions, budgets, recurring, goals, alerts, bills, memories, analysis, copilot, ocr, import_routes, ws, sync, admin, voice, push
 
 from contextlib import asynccontextmanager
 
@@ -56,6 +56,7 @@ app.include_router(copilot.router)
 app.include_router(ocr.router)
 app.include_router(import_routes.router)
 app.include_router(voice.router)
+app.include_router(push.router)
 app.include_router(ws.router)
 app.include_router(sync.router)
 app.include_router(admin.router)

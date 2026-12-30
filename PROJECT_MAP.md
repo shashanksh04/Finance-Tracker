@@ -65,9 +65,9 @@
 | `auth.py` | `UserCreate EmailStr pwd 8+ upper/lower/digit/special full_name` `UserLogin` `TokenResponse bearer` `TokenRefresh` `UserResponse is_admin/is_verified/onboarding/settings` `ChangePassword` `UpdateProfile whitelist currency/notifications/theme/language` | |
 | `account.py` | `AccountCreate name max100 type checking/savings/credit/investment/cash/loan/other balance currency USD icon/color` `AccountUpdate balance needs expected_balance (409 if stale, no overwrite)` `AccountResponse/Summary total_income/expenses/count` | `loan\|other` added |
 | `category.py` | `CategoryCreate name 1-80 type income\|expense icon/color parent_id sort_order 0-10000` `CategoryUpdate` `CategoryResponse/WithChildren` | |
-| `transaction.py` | `TransactionCreate account_id category_id? amount gt0 type income\|expense\|transfer description merchant? date notes? tags is_split` `TransactionUpdate amount gt0 description 1-500 merchant120 notes2000` `TransactionResponse+PaginatedTransactions` `FilterParams page1 page_size50 sort whitelisted merchant/search escaped` | `_escape_like` |
+| `transaction.py` | `TransactionCreate account_id category_id? amount gt0 type income\|expense\|transfer description merchant? date notes? tags splits?` `TransactionUpdate amount gt0 description 1-500 merchant120 notes2000` `TransactionResponse+PaginatedTransactions` `FilterParams page1 page_size50 sort whitelisted merchant/search escaped` | `_escape_like` |
 | `category_rule.py` | `CategoryRuleCreate category_id contains_keyword merchant_name min/max priority` `RuleResponse confidence hit/miss` | |
-| `budget.py` | `BudgetCreate category_id? amount gt0 period weekly\|monthly\|quarterly\|yearly start_date end_date rollover` `BudgetUpdate gt0 pattern weekly category_id start_date` `BudgetResponse spent/remaining/percentage` | weekly added |
+| `budget.py` | `BudgetCreate category_id? amount gt0 period weekly\|monthly\|quarterly\|yearly start_date end_date rollover` `BudgetUpdate gt0 pattern weekly category_id start_date` `BudgetResponse carried_over/available/spent/remaining/percentage` | weekly added |
 | `recurring.py` | `RecurringCreate amount gt0 type income\|expense desc merchant frequency daily/weekly/biweekly/monthly/quarterly/yearly interval 1-365 next_date end_date` `RecurringUpdate same` | |
 | `goal.py` | `GoalCreate name 200 target>0 current deadline category_id icon/color monthly notes` `GoalResponse progress% days_remaining suggested_monthly` | |
 | `alert.py` | `AlertCreate type title message severity info related_amount` `AlertPreferenceUpdate` `AlertResponse` | 8 types |
@@ -119,6 +119,9 @@
 | `category_service.py` | CRUD `deleted_at sort_order` wrapped |
 | `category_rule_service.py` | `match` `deleted_at` `record_hit +0.05 max1` `learn_from_correction -0.15 disable <0.2` new merchant/first-word 0.6 |
 | `transaction_service.py` | `create FOR UPDATE Decimal +income/-else record_hit` `get_filtered joinedload VALID_SORT _escape_like` enrich cached relation `update` single lock same-account `refund+charge` `delete` soft refund `FOR UPDATE`; transfers are one row `account_id -> to_account_id`; `_lock_accounts` `_check_transfer` |
+| `splits.py` | Split transactions. Anything totalling by category must use its `by_category`, `LINE_AMOUNT` and `LINE_CATEGORY`; frontend `components/SplitEditor.tsx`, `utils/splits.ts` |
+| `card_statement.py` | A card's latest statement, calculated from its transactions; frontend `components/CardStatement.tsx` |
+| `push_service.py` + `core/webpush.py` | Phone notifications: devices, delivery, encryption. `api/routes/push.py`; frontend `services/push.ts`, `public/sw.js` |
 | `updates.py` | `apply_changes(record, changes)`: partial update, null ignored for required columns |
 | `ledger.py` | `balance_effects(txn)`: signed change per account, shared by transactions, sync and analysis |
 | `budget_service.py` | wrapped `delete` ` _enrich_batch` anchored `start_date` weekly `weekday` else monthly/quarterly/yearly batch `SUM` |
@@ -253,6 +256,9 @@ Health: `GET /api/health` + `GET /health 200` + docker healthchecks.
 | `backend/app/schemas/analysis.py` | `CashflowProjectionResponse`, `CashflowBucket`, `CashflowLowestPoint` — 14 fields, fully declared (unlike the 25 untyped operations). A contract test pins the service output to the schema, because a required field the service omits 500s at runtime while every other test still passes |
 | `backend/app/api/routes/analysis.py` | `GET /api/analysis/cashflow` (`days` 7–365 default 90, `account_id` optional) |
 | `backend/app/services/recurring_service.py` | `calculate_next_date()` promoted from private `_calculate_next_date` so the projection and the hourly Celery job share one date-roll implementation |
+| `backend/alembic/versions/f2b3c4d5e6a7_add_transaction_splits.py` | Category shares of split transactions |
+| `backend/alembic/versions/e1a2b3c4d5f6_add_card_statements.py` | Credit limit and statement fields on accounts |
+| `backend/alembic/versions/d0f1a2b3c4d5_add_push_subscriptions.py` | Devices that receive notifications |
 | `backend/alembic/versions/c9e0f1a2b3c4_require_defaulted_columns.py` | Fills NULLs in defaulted columns, then makes them NOT NULL |
 | `backend/alembic/versions/b8d9e0f1a2b3_add_transaction_to_account.py` | Adds `transactions.to_account_id` for transfers |
 | `backend/alembic/versions/f1a2b3c4d5e6_add_missing_model_indexes.py` | Creates the 5 indexes declared on models but absent from every migration; `if_not_exists=True`, reversible |

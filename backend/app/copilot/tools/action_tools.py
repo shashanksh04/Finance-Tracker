@@ -269,6 +269,8 @@ def make_action_tools(db: AsyncSession, user_id: str, user, proposed_actions: Li
             cat_id = await _resolve_category_id(db, user_id, category_name)
             if cat_id:
                 changes["category_id"] = cat_id
+        if txn.is_split and changes.keys() & {"amount", "type", "category_id"}:
+            return "Error: this transaction is split between categories. Its amount, type and categories can only be changed on the Transactions page."
         if merchant:
             changes["merchant"] = merchant
         if date:

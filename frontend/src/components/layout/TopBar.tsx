@@ -34,7 +34,7 @@ export function TopBar({ onMenuClick }: { onMenuClick?: () => void }) {
 
   return (
     <>
-      <header className="h-16 bg-white dark:bg-surface-900 border-b border-surface-200 dark:border-surface-700 flex items-center justify-between px-6 sticky top-0 z-30">
+      <header className="topbar-height pt-safe px-safe bg-white dark:bg-surface-900 border-b border-surface-200 dark:border-surface-700 flex items-center justify-between sticky top-0 z-30">
         <div className="flex items-center gap-4">
           <button onClick={onMenuClick} className="lg:hidden p-2 hover:bg-surface-100 dark:hover:bg-surface-800 rounded-xl">
             <Menu className="w-5 h-5 text-surface-600 dark:text-surface-400" />

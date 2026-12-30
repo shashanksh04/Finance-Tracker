@@ -8,6 +8,7 @@ from app.models.account import Account
 from app.models.category import Category
 from app.services.ledger import balance_effects
 from app.services.ownership import require_owned_category
+from app.services.splits import check_shares, in_category, load_shares, replace_shares
 from app.schemas.transaction import TransactionCreate, TransactionUpdate, TransactionFilterParams
 from fastapi import HTTPException, status
 import math
@@ -39,10 +40,15 @@ class TransactionService:
         self._require_live(accounts, data.account_id)
         if is_transfer:
             self._check_transfer(accounts, data.account_id, data.to_account_id)
-        category_id = None if is_transfer else data.category_id or None
+        shares = []
+        if data.splits and not is_transfer:
+            shares = check_shares([(s.category_id, s.amount) for s in data.splits], data.amount)
+            for share_category_id, _ in shares:
+                await require_owned_category(self.db, user_id, share_category_id)
+        category_id = None if is_transfer or shares else data.category_id or None
         await require_owned_category(self.db, user_id, category_id)
         auto_rule_id = None
-        if not category_id and not is_transfer:
+        if not category_id and not is_transfer and not shares:
             # 1. Try rule-based matching first (precise)
             from app.services.category_rule_service import CategoryRuleService
             rule_service = CategoryRuleService(self.db)
@@ -69,8 +75,9 @@ class TransactionService:
                         category_id = suggestion.id
                 except Exception:
                     logger.exception("Auto-categorization failed; creating transaction uncategorized")
-        txn_data = data.model_dump()
+        txn_data = data.model_dump(exclude={"splits"})
         txn_data["category_id"] = category_id
+        txn_data["is_split"] = bool(shares)
         if is_transfer:
             txn_data["merchant"] = None
             txn_data["description"] = data.description.strip() or "Transfer"
@@ -83,6 +90,9 @@ class TransactionService:
             from app.services.category_rule_service import CategoryRuleService
             await CategoryRuleService(self.db).record_hit(auto_rule_id)
         await self.db.flush()
+        if shares:
+            await replace_shares(self.db, txn.id, shares)
+            await self.db.flush()
         await self.db.refresh(txn)
         return await self._enrich(txn)
 
@@ -134,7 +144,7 @@ class TransactionService:
         if filters.account_id:
             query = query.where(or_(Transaction.account_id == filters.account_id, Transaction.to_account_id == filters.account_id))
         if filters.category_id:
-            query = query.where(Transaction.category_id == filters.category_id)
+            query = query.where(in_category(filters.category_id))
         if filters.type:
             query = query.where(Transaction.type == filters.type)
         if filters.start_date:
@@ -165,10 +175,11 @@ class TransactionService:
         query = query.offset(offset).limit(filters.page_size)
         result = await self.db.execute(query)
         items = list(result.unique().scalars().all())
+        shares = await load_shares(self.db, [t.id for t in items if t.is_split])
         enriched = []
         for t in items:
             try:
-                enriched.append(await self._enrich(t))
+                enriched.append(await self._enrich(t, shares.get(t.id, [])))
             except Exception as e:
                 enriched.append(self._enrich_fallback(t, str(e)))
         return {
@@ -235,14 +246,39 @@ class TransactionService:
         if is_transfer:
             same = (new_account_id, new_to_account_id) == (old_account_id, old_to_account_id)
             self._check_transfer(accounts, new_account_id, new_to_account_id, unchanged=same)
-        await require_owned_category(self.db, user_id, data.category_id, current=old_category_id)
-        for field, value in data.model_dump(exclude_unset=True).items():
+        shares = None  # None leaves the split as it is
+        if is_transfer:
+            shares = []
+        elif "splits" in data.model_fields_set:
+            shares = data.splits or []
+            if shares:
+                shares = check_shares([(s.category_id, s.amount) for s in shares], data.amount or txn.amount)
+                # Ones already here may have been deleted since.
+                known = {old_category_id, *(s["category_id"] for s in (await load_shares(self.db, [txn.id])).get(txn.id, []))}
+                for share_category_id, _ in shares:
+                    if share_category_id not in known:
+                        await require_owned_category(self.db, user_id, share_category_id)
+        elif txn.is_split and (
+            data.category_id or (data.type or old_type) != old_type
+            or (data.amount is not None and round(_to_decimal(data.amount), 2) != txn.amount)
+        ):
+            raise HTTPException(status_code=422, detail="This transaction is split between categories. Change the split along with its amount, type or category.")
+        if not shares:
+            await require_owned_category(self.db, user_id, data.category_id, current=old_category_id)
+        for field, value in data.model_dump(exclude_unset=True, exclude={"splits"}).items():
             if value is not None or field in CLEARABLE_FIELDS:
                 setattr(txn, field, value)
         txn.to_account_id = new_to_account_id
+        if shares is not None:
+            if txn.is_split or shares:
+                await replace_shares(self.db, txn.id, shares)
+                txn.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+            txn.is_split = bool(shares)
         if is_transfer:
             # Not income or spending, so it has no category or merchant.
             txn.category_id = txn.auto_rule_id = txn.merchant = None
+        elif shares:
+            txn.category_id = txn.auto_rule_id = None
         elif data.category_id is not None and data.category_id != old_category_id:
             from app.services.category_rule_service import CategoryRuleService
             await CategoryRuleService(self.db).learn_from_correction(user_id, txn, old_category_id, data.category_id)
@@ -276,7 +312,9 @@ class TransactionService:
         await self.db.refresh(txn, ["account", "category"])
         return txn
 
-    async def _enrich(self, txn: Transaction) -> dict:
+    async def _enrich(self, txn: Transaction, shares: list[dict] | None = None) -> dict:
+        if shares is None:
+            shares = (await load_shares(self.db, [txn.id])).get(txn.id, []) if txn.is_split else []
         account_name = ""
         to_account_name = None
         category_name = None
@@ -317,6 +355,7 @@ class TransactionService:
             "merchant": txn.merchant,
             "date": txn.date.isoformat() if txn.date else None,
             "is_recurring": txn.is_recurring,
+            "splits": shares,
             "notes": txn.notes,
             "tags": txn.tags,
             "created_at": txn.created_at.isoformat() if txn.created_at else None,

@@ -38,7 +38,7 @@ export function AnalysisPage() {
     <section className="page-container">
       <PageHeader title="Analysis" subtitle="Deep dive into your financial data"
         action={
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <select value={period} onChange={(e) => setPeriod(e.target.value)} className="select-field w-32">
               <option value="monthly">Monthly</option>
               <option value="quarterly">Quarterly</option>
