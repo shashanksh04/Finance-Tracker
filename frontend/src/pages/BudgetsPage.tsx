@@ -10,6 +10,7 @@ import { Modal } from '../components/ui/Modal';
 import { LoadingSpinner } from '../components/ui/LoadingSpinner';
 import { EmptyState } from '../components/ui/EmptyState';
 import { formatCurrency, cn } from '../utils/format';
+import { withCurrentCategory } from '../utils/categories';
 import toast from 'react-hot-toast';
 
 export function BudgetsPage() {
@@ -125,7 +126,7 @@ export function BudgetsPage() {
             <label className="input-label">Category (optional)</label>
             <select {...register('category_id')} className="select-field">
               <option value="">Overall Budget</option>
-              {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              {withCurrentCategory(categories, editing).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -138,6 +139,7 @@ export function BudgetsPage() {
             <div>
               <label className="input-label">Period</label>
               <select {...register('period')} className="select-field">
+                <option value="weekly">Weekly</option>
                 <option value="monthly">Monthly</option>
                 <option value="quarterly">Quarterly</option>
                 <option value="yearly">Yearly</option>

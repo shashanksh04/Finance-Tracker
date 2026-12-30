@@ -14,6 +14,21 @@ from app.core.currency import CURRENCY_SYMBOLS
 # Accounts whose balance is spendable cash. Credit/loan/investment balances are
 # reported as liabilities rather than counted toward projected liquidity.
 LIQUID_ACCOUNT_TYPES = ("checking", "savings", "cash")
+LIABILITY_ACCOUNT_TYPES = ("credit", "loan")
+
+
+def split_balance(account_type: str, balance: float) -> tuple[float, float]:
+    """Split a signed balance into (assets, liabilities).
+
+    Every account uses the same sign rule (income adds, expense subtracts), so
+    money owed on a credit or loan account is a negative balance. An overpaid
+    card is money in hand and counts as an asset. assets - liabilities always
+    equals the signed balance, which keeps net worth and the dashboard total
+    in agreement.
+    """
+    if account_type in LIABILITY_ACCOUNT_TYPES and balance < 0:
+        return 0.0, -balance
+    return balance, 0.0
 
 
 class AnalysisService:
@@ -234,47 +249,11 @@ class AnalysisService:
         )
         total_balance = sum(float(a.balance) for a in (accounts_raw["items"] if isinstance(accounts_raw, dict) else accounts_raw))
 
-        from app.models.budget import Budget
-        from sqlalchemy.orm import joinedload
-        budget_result = await self.db.execute(
-            select(Budget).options(joinedload(Budget.category)).where(Budget.user_id == user_id, Budget.is_active == True, Budget.deleted_at.is_(None))
-        )
-        budgets = list(budget_result.unique().scalars().all())
-        budget_health = []
-        if budgets:
-            cat_ids = [b.category_id for b in budgets if b.category_id]
-            spent_map = {}
-            if cat_ids:
-                spent_rows = await self.db.execute(
-                    select(Transaction.category_id, func.coalesce(func.sum(Transaction.amount), 0).label("total"))
-                    .where(
-                        Transaction.user_id == user_id,
-                        Transaction.date >= month_start,
-                        Transaction.date < month_end,
-                        Transaction.type == "expense",
-                        Transaction.deleted_at.is_(None),
-                        Transaction.category_id.in_(cat_ids),
-                    )
-                    .group_by(Transaction.category_id)
-                )
-                spent_map = {row.category_id: float(row.total) for row in spent_rows.all()}
-            overall_spent = 0.0
-            if any(b.category_id is None for b in budgets):
-                overall_result = await self.db.execute(
-                    select(func.coalesce(func.sum(Transaction.amount), 0))
-                    .where(
-                        Transaction.user_id == user_id,
-                        Transaction.date >= month_start,
-                        Transaction.date < month_end,
-                        Transaction.type == "expense",
-                        Transaction.deleted_at.is_(None),
-                    )
-                )
-                overall_spent = float(overall_result.scalar() or 0)
-            for b in budgets:
-                spent = spent_map.get(b.category_id, 0) if b.category_id else overall_spent
-                pct = round(float(spent) / float(b.amount) * 100, 1) if float(b.amount) > 0 else 0
-                budget_health.append({"category": b.category.name if b.category else "Overall", "budgeted": float(b.amount), "spent": round(spent, 2), "percentage": pct})
+        from app.services.budget_service import BudgetService
+        budget_health = [
+            {"category": b["category_name"] or "Overall", "budgeted": b["amount"], "spent": b["spent"], "percentage": b["percentage"]}
+            for b in await BudgetService(self.db).get_active_with_spending(user_id)
+        ]
 
         txn_result = await self.db.execute(
             select(Transaction).where(Transaction.user_id == user_id, Transaction.deleted_at.is_(None)).order_by(Transaction.date.desc()).limit(10)
@@ -340,10 +319,9 @@ class AnalysisService:
             liabilities = 0.0
             for a in accounts:
                 b = self._balance_as_of(a, by_acct.get(a.id, []), end)
-                if a.type == "credit":
-                    liabilities += b
-                else:
-                    assets += b
+                owned, owed = split_balance(a.type, b)
+                assets += owned
+                liabilities += owed
             series.append({
                 "month": end.strftime("%Y-%m"),
                 "label": end.strftime("%b %Y"),
@@ -408,7 +386,7 @@ class AnalysisService:
         1. Recurring transactions, expanded from ``next_date``. That field is
            always the next *un-materialised* occurrence, so expanding it cannot
            double-count the transactions the Celery job has already written
-           (those are dated today and stay in the opening balance).
+           (those are dated today or earlier and stay in the opening balance).
         2. Unpaid bills due inside the window, minus any bill already covered
            by a future-dated transaction or by a recurring item.
         3. Future-dated transactions that are neither recurring nor bill
@@ -440,8 +418,8 @@ class AnalysisService:
             bal = self._balance_as_of(a, by_acct.get(a.id, []), today)
             if a.type in LIQUID_ACCOUNT_TYPES:
                 opening_balance += bal
-            elif a.type in ("credit", "loan"):
-                liabilities += abs(bal)
+            else:
+                liabilities += split_balance(a.type, bal)[1]
 
         # (date, signed amount, label, kind)
         events: List[tuple] = []
@@ -470,7 +448,7 @@ class AnalysisService:
                     signed = amt if item.type == "income" else -amt
                     events.append((occurrence, signed, item.description or "Recurring", "recurring"))
                 occurrence = rec_service.calculate_next_date(
-                    occurrence, item.frequency, item.interval_value or 1
+                    occurrence, item.frequency, item.interval_value or 1, item.anchor_day
                 )
                 guard += 1
 

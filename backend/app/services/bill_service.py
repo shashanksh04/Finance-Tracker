@@ -4,6 +4,7 @@ from sqlalchemy.orm import joinedload
 from datetime import datetime, timezone
 from app.models.bill import Bill
 from app.schemas.bill import BillCreate, BillUpdate
+from app.services.ownership import require_owned_category
 from fastapi import HTTPException, status, UploadFile
 import os
 from app.core.config import settings
@@ -15,6 +16,7 @@ class BillService:
         self.db = db
 
     async def create(self, user_id: str, data: BillCreate) -> dict:
+        await require_owned_category(self.db, user_id, data.category_id)
         bill = Bill(user_id=user_id, **data.model_dump())
         self.db.add(bill)
         await self.db.flush()
@@ -45,6 +47,7 @@ class BillService:
         bill = result.unique().scalar_one_or_none()
         if not bill:
             raise HTTPException(status_code=404, detail="Bill not found")
+        await require_owned_category(self.db, user_id, data.category_id, current=bill.category_id)
         for field, value in data.model_dump(exclude_unset=True).items():
             setattr(bill, field, value)
         await self.db.flush()

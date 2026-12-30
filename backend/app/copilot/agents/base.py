@@ -65,7 +65,7 @@ def create_tools(db, user_id: str, user, proposed_actions: Optional[list] = None
 
     @tool
     async def get_budget_health() -> str:
-        """Get budget vs actual spending for all active budgets this month. Returns each budget's status (on_track, warning, over)."""
+        """Get budget vs actual spending for all active budgets, each over its own current period. Returns each budget's status (on_track, warning, over)."""
         result = await finance_tools.get_budget_health(db=_db, user_id=_uid, user=_user)
         return json.dumps(result, default=str)
 

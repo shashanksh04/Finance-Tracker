@@ -4,6 +4,7 @@ from app.models.transaction import Transaction
 from app.models.account import Account
 from app.models.category import Category
 from app.schemas.import_schema import ColumnMapping, ImportOptions, PreviewRow, ImportPreviewResponse, ImportResult
+from app.services.ownership import require_owned_account
 from fastapi import HTTPException, status
 from datetime import date, datetime
 from typing import Optional
@@ -202,6 +203,8 @@ class ImportService:
         )
 
     async def execute(self, user_id: str, file_path: str, options: ImportOptions) -> ImportResult:
+        if options.default_account_id:
+            await require_owned_account(self.db, user_id, options.default_account_id)
         rows, columns = await self._parse_file(file_path, options)
         filename = os.path.basename(file_path)
         if options.column_mapping:
@@ -471,7 +474,7 @@ class ImportService:
         account_name = parsed.get("account_name")
         if account_name:
             result = await self.db.execute(
-                select(Account).where(Account.user_id == user_id, Account.name.ilike(account_name))
+                select(Account).where(Account.user_id == user_id, Account.name.ilike(account_name), Account.deleted_at.is_(None))
             )
             account = result.scalar_one_or_none()
             if account:
@@ -491,7 +494,7 @@ class ImportService:
         cat_name = parsed.get("category_name")
         if cat_name:
             result = await self.db.execute(
-                select(Category).where(Category.user_id == user_id, Category.name.ilike(cat_name.strip()))
+                select(Category).where(Category.user_id == user_id, Category.name.ilike(cat_name.strip()), Category.deleted_at.is_(None))
             )
             cat = result.scalar_one_or_none()
             if cat:

@@ -5,7 +5,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, and_
 from app.models.transaction import Transaction
 from app.models.category import Category
-from app.models.budget import Budget
 from app.models.bill import Bill
 from app.models.goal import Goal
 from app.models.account import Account
@@ -110,49 +109,25 @@ async def get_budget_health(
     user_id: str,
     user,
 ) -> dict:
-    from sqlalchemy.orm import joinedload
-    today = date.today()
-    month_start = today.replace(day=1)
-    month_end = (month_start + timedelta(days=32)).replace(day=1)
-
-    budget_result = await db.execute(
-        select(Budget).options(joinedload(Budget.category))
-        .where(Budget.user_id == user_id, Budget.is_active == True)
-    )
-    budgets = list(budget_result.unique().scalars().all())
-
+    from app.services.budget_service import BudgetService
+    budgets = await BudgetService(db).get_active_with_spending(user_id)
     if not budgets:
         return {"budgets": [], "message": "No active budgets found"}
-
-    cat_ids = [b.category_id for b in budgets if b.category_id]
-    spent_map = {}
-    if cat_ids:
-        spent_rows = await db.execute(
-            select(Transaction.category_id,
-                   func.coalesce(func.sum(Transaction.amount), 0).label("total"))
-            .where(Transaction.user_id == user_id,
-                   Transaction.date >= month_start,
-                   Transaction.date < month_end,
-                   Transaction.type == "expense",
-                   Transaction.category_id.in_(cat_ids))
-            .group_by(Transaction.category_id)
-        )
-        spent_map = {row.category_id: float(row.total) for row in spent_rows.all()}
 
     sym = _currency_symbol(user)
     results = []
     for b in budgets:
-        spent = spent_map.get(b.category_id, 0)
-        pct = round(float(spent) / float(b.amount) * 100, 1) if float(b.amount) > 0 else 0
+        pct = b["percentage"]
         results.append({
-            "category": b.category.name if b.category else "Overall",
-            "budgeted": float(b.amount),
-            "spent": spent,
-            "remaining": float(b.amount) - spent,
+            "category": b["category_name"] or "Overall",
+            "period": b["period"],
+            "budgeted": b["amount"],
+            "spent": b["spent"],
+            "remaining": b["remaining"],
             "percentage": pct,
-            "formatted_budgeted": f"{sym}{float(b.amount):.2f}",
-            "formatted_spent": f"{sym}{spent:.2f}",
-            "formatted_remaining": f"{sym}{float(b.amount) - spent:.2f}",
+            "formatted_budgeted": f"{sym}{b['amount']:.2f}",
+            "formatted_spent": f"{sym}{b['spent']:.2f}",
+            "formatted_remaining": f"{sym}{b['remaining']:.2f}",
             "status": "over" if pct > 100 else "warning" if pct > 80 else "on_track",
         })
 

@@ -6,6 +6,7 @@ from app.models.transaction import Transaction
 from app.schemas.category import CategoryCreate, CategoryUpdate
 from fastapi import HTTPException, status
 from app.services.categorization_service import CategorizationService
+from app.services.ownership import require_owned_category
 
 class CategoryService:
     def __init__(self, db: AsyncSession):
@@ -13,6 +14,7 @@ class CategoryService:
         self.categorization = CategorizationService(db)
 
     async def create(self, user_id: str, data: CategoryCreate) -> Category:
+        await require_owned_category(self.db, user_id, data.parent_id)
         category = Category(user_id=user_id, **data.model_dump())
         self.db.add(category)
         await self.db.flush()
@@ -59,6 +61,7 @@ class CategoryService:
 
     async def update(self, user_id: str, category_id: str, data: CategoryUpdate) -> Category:
         cat = await self.get_by_id(user_id, category_id)
+        await require_owned_category(self.db, user_id, data.parent_id, current=cat.parent_id)
         for field, value in data.model_dump(exclude_unset=True).items():
             setattr(cat, field, value)
         await self.db.flush()

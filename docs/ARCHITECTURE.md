@@ -157,8 +157,8 @@ reported separately as liabilities and are **not** netted against available cash
 
 1. **Recurring transactions**, expanded forward from `next_date` using
    `RecurringService.calculate_next_date()`. This is the *same* method the hourly Celery job uses
-   to roll `next_date`, so month-end clamping (Jan 31 → Feb 28) and `end_date` handling are
-   identical to the scheduler. Because `next_date` is always the next **un-materialised**
+   to roll `next_date`, so month-end clamping (Jan 31 → Feb 28 → Mar 31, using `anchor_day` to
+   remember the intended day) and `end_date` handling are identical to the scheduler. Because `next_date` is always the next **un-materialised**
    occurrence, expanding it cannot double-count the transactions the job has already written.
 2. **Unpaid bills** due inside the window, with two dedup rules:
    - skipped if `recurring_id` is set, since the recurring expansion already covers it;

@@ -113,7 +113,7 @@ export interface Budget {
   category_icon?: string;
   category_color?: string;
   amount: number;
-  period: 'monthly' | 'quarterly' | 'yearly';
+  period: 'weekly' | 'monthly' | 'quarterly' | 'yearly';
   start_date: string;
   end_date?: string;
   is_active: boolean;

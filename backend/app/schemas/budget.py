@@ -11,8 +11,10 @@ class BudgetCreate(BaseModel):
     rollover: bool = False
 
 class BudgetUpdate(BaseModel):
+    category_id: Optional[str] = None
     amount: Optional[float] = Field(default=None, gt=0)
     period: Optional[str] = Field(default=None, pattern="^(weekly|monthly|quarterly|yearly)$")
+    start_date: Optional[date] = None
     end_date: Optional[date] = None
     is_active: Optional[bool] = None
     rollover: Optional[bool] = None

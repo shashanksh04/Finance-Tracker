@@ -1,11 +1,11 @@
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, and_
+from sqlalchemy import select
 from app.models.alert import Alert, AlertPreference
-from app.models.transaction import Transaction
-from app.models.budget import Budget
 from app.models.bill import Bill
 from app.models.goal import Goal
 from app.schemas.alert import AlertCreate
+from app.services.budget_service import BudgetService, budget_window
+from app.services.ownership import require_owned_category
 from datetime import date, timedelta
 from app.core.currency import CURRENCY_SYMBOLS
 
@@ -15,6 +15,7 @@ class AlertService:
         self.db = db
 
     async def create_alert(self, user_id: str, data: AlertCreate) -> Alert:
+        await require_owned_category(self.db, user_id, data.category_id)
         alert = Alert(user_id=user_id, **data.model_dump())
         self.db.add(alert)
         await self.db.flush()
@@ -77,7 +78,7 @@ class AlertService:
         await self.db.flush()
         return pref
 
-    async def _already_active(self, user_id: str, atype: str, category_id: str = None, title: str = None) -> bool:
+    async def _already_active(self, user_id: str, atype: str, category_id: str = None, title: str = None, since: date = None) -> bool:
         q = select(Alert.id).where(
             Alert.user_id == user_id,
             Alert.type == atype,
@@ -90,7 +91,10 @@ class AlertService:
             q = q.where(Alert.title == title)
         else:
             q = q.where(Alert.category_id.is_(None))
-        result = await self.db.execute(q)
+        if since:
+            q = q.where(Alert.created_at >= since)
+        # Several matching alerts can exist, so only ask whether there is one.
+        result = await self.db.execute(q.limit(1))
         return result.scalar_one_or_none() is not None
 
     async def generate_alerts(self, user_id: str) -> list[Alert]:
@@ -98,24 +102,19 @@ class AlertService:
         today = date.today()
 
         # Budget exceeded alerts
-        budget_result = await self.db.execute(
-            select(Budget).where(Budget.user_id == user_id, Budget.is_active == True, Budget.deleted_at.is_(None))
-        )
-        budgets = list(budget_result.scalars().all())
-        for budget in budgets:
-            spent_result = await self.db.execute(
-                select(func.coalesce(func.sum(Transaction.amount), 0))
-                .where(Transaction.user_id == user_id, Transaction.type == "expense", Transaction.category_id == budget.category_id, Transaction.deleted_at.is_(None))
-            )
-            spent = float(spent_result.scalar() or 0)
-            if float(budget.amount) > 0 and spent / float(budget.amount) > 0.9:
-                if not await self._already_active(user_id, "budget_exceeded", category_id=budget.category_id):
-                    alerts.append(Alert(
-                        user_id=user_id, type="budget_exceeded",
-                        title="Budget Nearly Exceeded",
-                        message=f"You've used {round(spent/float(budget.amount)*100)}% of your budget",
-                        severity="warning", category_id=budget.category_id, related_amount=spent
-                    ))
+        for budget in await BudgetService(self.db).get_active_with_spending(user_id):
+            if budget["percentage"] <= 90:
+                continue
+            # An alert left over from an earlier period must not silence this one.
+            period_start, _ = budget_window(budget["period"], today)
+            if await self._already_active(user_id, "budget_exceeded", category_id=budget["category_id"], since=period_start):
+                continue
+            alerts.append(Alert(
+                user_id=user_id, type="budget_exceeded",
+                title="Budget Nearly Exceeded",
+                message=f"You've used {round(budget['percentage'])}% of your budget",
+                severity="warning", category_id=budget["category_id"], related_amount=budget["spent"]
+            ))
 
         from app.models.user import User
         user_result = await self.db.execute(select(User).where(User.id == user_id))

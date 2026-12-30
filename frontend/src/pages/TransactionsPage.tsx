@@ -12,6 +12,7 @@ import { DataTable } from '../components/ui/DataTable';
 import { Modal } from '../components/ui/Modal';
 import { LoadingSpinner } from '../components/ui/LoadingSpinner';
 import { formatCurrency, formatDate, cn, getErrorMessage } from '../utils/format';
+import { withCurrentCategory } from '../utils/categories';
 import toast from 'react-hot-toast';
 
 export function TransactionsPage() {
@@ -207,7 +208,7 @@ export function TransactionsPage() {
             <label className="input-label">Category</label>
             <select {...register('category_id')} className="select-field">
               <option value="">No category</option>
-              {(categories || []).filter((c) => c.type === txnType).map((c) => (
+              {withCurrentCategory((categories || []).filter((c) => c.type === txnType), editing?.type === txnType ? editing : null).map((c) => (
                 <option key={c.id} value={c.id}>{c.icon || ''} {c.name}</option>
               ))}
             </select>

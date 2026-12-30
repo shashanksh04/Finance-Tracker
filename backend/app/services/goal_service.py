@@ -5,6 +5,7 @@ from datetime import date, datetime, timezone
 from app.models.goal import Goal
 from app.models.category import Category
 from app.schemas.goal import GoalCreate, GoalUpdate
+from app.services.ownership import require_owned_category
 from fastapi import HTTPException, status
 
 
@@ -13,6 +14,7 @@ class GoalService:
         self.db = db
 
     async def create(self, user_id: str, data: GoalCreate) -> dict:
+        await require_owned_category(self.db, user_id, data.category_id)
         goal = Goal(user_id=user_id, **data.model_dump())
         self.db.add(goal)
         await self.db.flush()
@@ -64,6 +66,7 @@ class GoalService:
         goal = result.unique().scalar_one_or_none()
         if not goal:
             raise HTTPException(status_code=404, detail="Goal not found")
+        await require_owned_category(self.db, user_id, data.category_id, current=goal.category_id)
         for field, value in data.model_dump(exclude_unset=True).items():
             setattr(goal, field, value)
         await self.db.flush()

@@ -21,7 +21,7 @@ export function AccountsPage() {
   const [editing, setEditing] = useState<Account | null>(null);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
-  const { register, handleSubmit: formSubmit, reset, formState: { errors } } = useForm<AccountForm>({
+  const { register, handleSubmit: formSubmit, reset, watch, formState: { errors } } = useForm<AccountForm>({
     resolver: zodResolver(accountSchema),
     defaultValues: { name: '', type: 'checking', balance: 0, currency: 'USD', icon: '', color: '' },
   });
@@ -42,10 +42,20 @@ export function AccountsPage() {
 
   const onSubmit = async (data: AccountForm) => {
     try {
-      if (editing) { await accountsApi.update(editing.id, data); toast.success('Account updated'); }
+      if (editing) {
+        const { balance, ...fields } = data;
+        // Send the balance only when it was edited, along with the value it
+        // replaces, so saving other fields cannot undo a newer transaction.
+        const balanceChange = balance !== editing.balance ? { balance, expected_balance: editing.balance } : {};
+        await accountsApi.update(editing.id, { ...fields, ...balanceChange });
+        toast.success('Account updated');
+      }
       else { await accountsApi.create(data); toast.success('Account created'); }
       setShowModal(false); load();
-    } catch (err: any) { toast.error(err?.response?.data?.detail || 'Failed to save account'); }
+    } catch (err: any) {
+      toast.error(err?.response?.data?.detail || 'Failed to save account');
+      if (err?.response?.status === 409) { setShowModal(false); load(); }
+    }
   };
 
   const handleDelete = async (id: string) => {
@@ -126,6 +136,8 @@ export function AccountsPage() {
                 <option value="credit">Credit</option>
                 <option value="investment">Investment</option>
                 <option value="cash">Cash</option>
+                <option value="loan">Loan</option>
+                <option value="other">Other</option>
               </select>
             </div>
             <div>
@@ -133,6 +145,7 @@ export function AccountsPage() {
               <input type="number" step="0.01" {...register('balance')}
                 className="input-field" />
               {errors.balance && <p className="text-xs text-red-500 mt-1">{errors.balance.message}</p>}
+              {['credit', 'loan'].includes(watch('type')) && <p className="text-xs text-surface-500 dark:text-surface-400 mt-1">Enter money you owe as a negative number.</p>}
             </div>
           </div>
           <div>

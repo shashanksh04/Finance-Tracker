@@ -126,3 +126,12 @@ export function getErrorMessage(err: any, fallback = 'Something went wrong'): st
   if (err?.message) return err.message;
   return fallback;
 }
+
+/** This month's savings as a share of income; nothing to say without income. */
+export function savingsNote(net: number, income: number): { text: string; positive: boolean } | undefined {
+  if (income <= 0) return undefined;
+  const percent = Math.round((net / income) * 100);
+  return percent < 0
+    ? { text: `Spent ${-percent}% more than income`, positive: false }
+    : { text: `${percent}% of income saved`, positive: true };
+}

@@ -7,6 +7,44 @@ were never given release notes at the time; they are recorded here for the first
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- **Account ownership** — editing a transaction, creating or editing a recurring item, importing
+  with a default account, and sync push now reject accounts that belong to another user. Recurring
+  items that already point at such an account are paused instead of posted.
+- **Budgets** — "spent" covers the budget's current period rather than its first. The dashboard,
+  budget alerts, budget advisor and copilot use the same calculation, and budget alerts can fire
+  again in each new period.
+- **Net worth** — money owed on credit and loan accounts (a negative balance) now lowers net worth
+  in the trend, matching the dashboard total.
+- **Recurring dates** — late items are dated the day they were due instead of the day the job ran,
+  and schedules on the 29th–31st return to that day after a shorter month. Adds
+  `recurring_transactions.anchor_day` (migration `a7c8d9e0f1a2`). New items need an interval of
+  1–365, as edits already did; an interval of 0 never advanced and would post every hour.
+- **Sync push** — creating, editing, moving or deleting a transaction now updates account balances.
+  Date strings are parsed, so records with dates no longer fail on Postgres. A push with an invalid
+  transaction amount, type, date or account is rejected as a whole.
+- **Category ownership** — transactions, recurring items, budgets, goals, bills, category rules,
+  parent categories and alerts reject a category that belongs to another user or was deleted, and
+  automatic categorization no longer picks one. Sync push also checks the bill, recurring item and
+  parent transaction a record points to.
+- **Account balance edits** — changing an existing account's balance now saves instead of being
+  ignored. `PUT /api/accounts/{id}` needs `expected_balance` alongside `balance` and returns 409 if
+  the balance has changed since. No transaction is recorded for the correction.
+- **Budget edits** — changing a budget's category or start date now saves, and the form offers weekly
+  budgets, which could not be edited before.
+- **Deleted categories** — editing a budget or transaction whose category was deleted keeps that
+  category unless another is chosen.
+- **Dashboard savings label** — the percentage under Net Savings is labelled as the share of income
+  saved (or overspent) instead of "vs last month", and is hidden when there is no income.
+- **Editing** — a transaction's category, merchant and notes can be cleared, transactions without a
+  description can be edited, accounts with a negative balance can be created and edited, and the
+  account form offers the loan and other types, so those accounts can be edited too.
+
+---
+
 ## [1.1.0] — 2026-09-28
 
 ### Added

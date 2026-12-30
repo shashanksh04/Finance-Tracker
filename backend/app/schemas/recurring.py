@@ -10,7 +10,7 @@ class RecurringCreate(BaseModel):
     description: str = ""
     merchant: Optional[str] = None
     frequency: str = Field(..., pattern="^(daily|weekly|biweekly|monthly|quarterly|yearly)$")
-    interval_value: int = 1
+    interval_value: int = Field(default=1, ge=1, le=365)
     next_date: date
     end_date: Optional[date] = None
 

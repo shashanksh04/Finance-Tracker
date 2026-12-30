@@ -1,13 +1,19 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from sqlalchemy.orm import joinedload
-from datetime import date, datetime, timezone, timedelta
+from datetime import date, datetime, time, timezone, timedelta
 import calendar
 from app.models.recurring import RecurringTransaction
 from app.models.account import Account
 from app.models.category import Category
 from app.schemas.recurring import RecurringCreate, RecurringUpdate
+from app.services.ownership import require_owned_account, require_owned_category
 from fastapi import HTTPException, status
+import logging
+
+logger = logging.getLogger(__name__)
+
+MONTH_BASED_FREQUENCIES = ("monthly", "quarterly", "yearly")
 
 
 class RecurringService:
@@ -15,6 +21,8 @@ class RecurringService:
         self.db = db
 
     async def create(self, user_id: str, data: RecurringCreate) -> dict:
+        await require_owned_account(self.db, user_id, data.account_id)
+        await require_owned_category(self.db, user_id, data.category_id)
         kwargs = data.model_dump()
         kwargs.pop('type', None)
         recurring = RecurringTransaction(user_id=user_id, type=data.type, **kwargs)
@@ -53,7 +61,11 @@ class RecurringService:
         item = result.unique().scalar_one_or_none()
         if not item:
             raise HTTPException(status_code=404, detail="Recurring transaction not found")
-        for field, value in data.model_dump(exclude_unset=True).items():
+        changes = data.model_dump(exclude_unset=True)
+        if "account_id" in changes and changes["account_id"] != item.account_id:
+            await require_owned_account(self.db, user_id, changes["account_id"])
+        await require_owned_category(self.db, user_id, data.category_id, current=item.category_id)
+        for field, value in changes.items():
             setattr(item, field, value)
         await self.db.flush()
         await self.db.refresh(item)
@@ -70,7 +82,12 @@ class RecurringService:
         await self.db.flush()
         return True
 
-    async def process_due(self) -> list[dict]:
+    async def process_due(self) -> list:
+        """Post one occurrence of every due item and return the transactions.
+
+        Each is dated the day it was due, not the day this ran. An item several
+        occurrences behind catches up over successive runs.
+        """
         from decimal import Decimal
         today = date.today()
         result = await self.db.execute(
@@ -84,6 +101,19 @@ class RecurringService:
         created = []
         for item in items:
             from app.models.transaction import Transaction
+            acc_res = await self.db.execute(
+                select(Account).where(
+                    Account.id == item.account_id,
+                    Account.user_id == item.user_id,
+                    Account.deleted_at.is_(None),
+                ).with_for_update()
+            )
+            acct = acc_res.scalar_one_or_none()
+            if not acct:
+                # Never post to an account the owner does not hold.
+                logger.warning("Pausing recurring %s: its account is missing or not owned by the user", item.id)
+                item.is_active = False
+                continue
             txn = Transaction(
                 user_id=item.user_id,
                 account_id=item.account_id,
@@ -92,25 +122,31 @@ class RecurringService:
                 type=item.type,
                 description=f"[Recurring] {item.description}",
                 merchant=item.merchant,
-                date=today,
+                date=datetime.combine(item.next_date, time.min),
                 is_recurring=True,
                 recurring_id=item.id,
             )
             self.db.add(txn)
-            acc_res = await self.db.execute(select(Account).where(Account.id == item.account_id).with_for_update())
-            acct = acc_res.scalar_one_or_none()
-            if acct:
-                amt = Decimal(str(item.amount))
-                cur = Decimal(str(acct.balance or 0))
-                acct.balance = cur + amt if item.type == "income" else cur - amt
-            item.next_date = self.calculate_next_date(item.next_date, item.frequency, item.interval_value)
+            amt = Decimal(str(item.amount))
+            cur = Decimal(str(acct.balance or 0))
+            acct.balance = cur + amt if item.type == "income" else cur - amt
+            anchor_day = item.anchor_day or item.next_date.day
+            item.next_date = self.calculate_next_date(item.next_date, item.frequency, item.interval_value, anchor_day)
+            if item.frequency in MONTH_BASED_FREQUENCIES:
+                # Assigning next_date reset this to the possibly shortened day.
+                item.anchor_day = anchor_day
             if item.end_date and item.next_date > item.end_date:
                 item.is_active = False
             created.append(txn)
         await self.db.flush()
-        return [self._enrich(i) for i in items]
+        return created
 
-    def calculate_next_date(self, from_date: date, frequency: str, interval: int) -> date:
+    def calculate_next_date(self, from_date: date, frequency: str, interval: int, anchor_day: int | None = None) -> date:
+        """The occurrence after `from_date`.
+
+        Month-based schedules land on `anchor_day` (default: from_date's day),
+        or on the last day of months too short to have it.
+        """
         if frequency == "daily":
             return from_date + timedelta(days=interval)
         elif frequency == "weekly":
@@ -122,12 +158,12 @@ class RecurringService:
             year = from_date.year + month // 12
             month = month % 12 + 1
             last_day = calendar.monthrange(year, month)[1]
-            day = min(from_date.day, last_day)
+            day = min(anchor_day or from_date.day, last_day)
             return date(year, month, day)
         elif frequency == "quarterly":
-            return self.calculate_next_date(from_date, "monthly", 3 * interval)
+            return self.calculate_next_date(from_date, "monthly", 3 * interval, anchor_day)
         elif frequency == "yearly":
-            return self.calculate_next_date(from_date, "monthly", 12 * interval)
+            return self.calculate_next_date(from_date, "monthly", 12 * interval, anchor_day)
         return from_date
 
     async def _enrich(self, item: RecurringTransaction) -> dict:

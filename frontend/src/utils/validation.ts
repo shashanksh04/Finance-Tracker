@@ -21,7 +21,7 @@ export type RegisterForm = z.infer<typeof registerSchema>;
 export const accountSchema = z.object({
   name: z.string().trim().min(1, 'Account name is required').max(100, 'Name too long'),
   type: z.enum(['checking', 'savings', 'credit', 'investment', 'cash', 'loan', 'other']),
-  balance: z.coerce.number().min(0, 'Balance cannot be negative').max(1e12, 'Balance too large'),
+  balance: z.coerce.number().min(-1e12, 'Balance too large').max(1e12, 'Balance too large'),
   currency: z.string().trim().min(1, 'Currency is required').max(8),
   icon: z.string().trim().max(32).optional(),
   color: z.string().trim().max(16).optional(),

@@ -2,8 +2,8 @@ import json
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 from app.models.transaction import Transaction
-from app.models.budget import Budget
 from app.models.category import Category
+from app.services.budget_service import BudgetService
 from typing import List, Dict, Any
 from datetime import date, timedelta
 from app.core.config import settings
@@ -83,28 +83,13 @@ class BudgetAdvisorService:
         )
         total_income = round(float(income_result.scalar() or 0), 2)
 
-        # 3. Existing active budgets, with category names resolved in one batch.
-        budget_rows = list((await self.db.execute(
-            select(Budget.amount, Budget.category_id).where(
-                Budget.user_id == user_id,
-                Budget.is_active.is_(True),
-                Budget.deleted_at.is_(None),
-            )
-        )).all())
-        spent_by_cat = {s["category"]: s["spent"] for s in spending}
-        cat_name_by_id: Dict[str, str] = {}
-        if budget_rows:
-            cat_ids = [c for _, c in budget_rows if c]
-            if cat_ids:
-                cats = list((await self.db.execute(
-                    select(Category).where(Category.id.in_(cat_ids))
-                )).scalars().all())
-                cat_name_by_id = {c.id: c.name for c in cats}
+        # 3. Budgets in force, each with spending for its own current period.
+        budgets = await BudgetService(self.db).get_active_with_spending(user_id)
 
         recommendations: List[Dict[str, Any]] = []
 
-        if budget_rows:
-            recommendations = self._recommend_from_budgets(budget_rows, spent_by_cat, cat_name_by_id)
+        if budgets:
+            recommendations = self._recommend_from_budgets(budgets)
         elif total_spent > 0:
             recommendations = self._suggest_allocations(spending, total_income, total_spent)
         else:
@@ -252,14 +237,14 @@ class BudgetAdvisorService:
 
         return recs
 
-    def _recommend_from_budgets(self, budget_rows, spent_by_cat: Dict[str, float], cat_name_by_id: Dict[str, str]) -> List[Dict[str, Any]]:
+    def _recommend_from_budgets(self, budgets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """Compare each active budget to actual spending and suggest cuts."""
         recs: List[Dict[str, Any]] = []
         total_savings = 0.0
-        for amount, category_id in budget_rows:
-            budget_amt = float(amount)
-            name = cat_name_by_id.get(category_id, "Overall") if category_id else "Overall"
-            spent = spent_by_cat.get(name, 0.0)
+        for budget in budgets:
+            budget_amt = budget["amount"]
+            name = budget["category_name"] or "Overall"
+            spent = budget["spent"]
             over = spent - budget_amt
             pct = (spent / budget_amt * 100) if budget_amt > 0 else 0
             if over > 0:

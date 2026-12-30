@@ -41,7 +41,7 @@ class CategorizationService:
         # Vendor memory exact match (highest trust).
         vendor = await self._vendor_category_id(user_id, text)
         if vendor:
-            cat = await self._load_category(vendor)
+            cat = await self._load_category(user_id, vendor)
             if cat:
                 return [{"category_id": cat.id, "category": cat, "confidence": 0.99, "source": "learned"}]
 
@@ -67,7 +67,7 @@ class CategorizationService:
             confidence = round(confidence, 3)
             if confidence < _CONFIDENCE_THRESHOLD:
                 break
-            cat = await self._load_category(mem.key)
+            cat = await self._load_category(user_id, mem.key)
             if cat:
                 out.append({
                     "category_id": cat.id,
@@ -88,7 +88,7 @@ class CategorizationService:
             vector = await self._safe_embed(merchant)
             if vector:
                 cat_id = await self._vendor_category_by_embedding(user_id, vector)
-        return await self._load_category(cat_id) if cat_id else None
+        return await self._load_category(user_id, cat_id) if cat_id else None
 
     async def _vendor_category_id(self, user_id: str, merchant: str) -> Optional[str]:
         if not merchant:
@@ -145,13 +145,13 @@ class CategorizationService:
         confidence = self._cosine_confidence(memory.embedding_vector, vector)
         if confidence is None or confidence < _CONFIDENCE_THRESHOLD:
             return None
-        return await self._load_category(memory.key)
+        return await self._load_category(user_id, memory.key)
 
-    async def _load_category(self, category_id: Optional[str]) -> Optional[Category]:
+    async def _load_category(self, user_id: str, category_id: Optional[str]) -> Optional[Category]:
         if not category_id:
             return None
         result = await self.db.execute(
-            select(Category).where(Category.id == category_id, Category.deleted_at.is_(None))
+            select(Category).where(Category.id == category_id, Category.user_id == user_id, Category.deleted_at.is_(None))
         )
         return result.scalar_one_or_none()
 

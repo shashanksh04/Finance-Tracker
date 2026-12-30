@@ -10,7 +10,7 @@ import { StatCard } from '../components/ui/StatCard';
 import { Modal } from '../components/ui/Modal';
 import { LoadingSpinner } from '../components/ui/LoadingSpinner';
 import { PageHeader } from '../components/ui/PageHeader';
-import { formatCurrency, formatDate, cn } from '../utils/format';
+import { formatCurrency, formatDate, cn, savingsNote } from '../utils/format';
 import { useThemeStore } from '../store/themeStore';
 import { useWebSocket } from '../hooks/useWebSocket';
 import toast from 'react-hot-toast';
@@ -76,7 +76,7 @@ export function DashboardPage() {
         <StatCard label="Total Balance" value={formatCurrency(data.total_balance)} icon={<DollarSign className="w-5 h-5" />} color="primary" />
         <StatCard label="Monthly Income" value={formatCurrency(data.monthly_income)} icon={<TrendingUp className="w-5 h-5" />} color="emerald" />
         <StatCard label="Monthly Expenses" value={formatCurrency(data.monthly_expenses)} icon={<TrendingDown className="w-5 h-5" />} color="rose" />
-        <StatCard label="Net Savings" value={formatCurrency(data.net_worth_change)} change={data.monthly_income > 0 ? Math.round((data.net_worth_change / data.monthly_income) * 100) : 0} icon={<PiggyBank className="w-5 h-5" />} color="violet" />
+        <StatCard label="Net Savings" value={formatCurrency(data.net_worth_change)} note={savingsNote(data.net_worth_change, data.monthly_income)} icon={<PiggyBank className="w-5 h-5" />} color="violet" />
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-8">

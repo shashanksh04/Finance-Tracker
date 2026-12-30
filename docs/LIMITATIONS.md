@@ -47,6 +47,9 @@ for values that are actually non-nullable by contract), a client can successfull
 `{"priority": null}` and permanently poison that record. Subsequent reads then fail Pydantic
 validation and return 500 for that row. See `backend/app/services/sync_service.py`.
 
+Transactions are the exception: a push with a missing or invalid `account_id`, `amount`, `type`
+or `date` is rejected with 422, because those values drive the account balance.
+
 ### 17 response fields are declared required but are nullable in the database
 
 The same nullable-column decision means schemas declare fields as non-`Optional` that the

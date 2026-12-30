@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from app.models.category_rule import CategoryRule
 from app.models.category import Category
 from app.schemas.category_rule import CategoryRuleCreate, CategoryRuleUpdate
+from app.services.ownership import require_owned_category
 from fastapi import HTTPException, status
 
 
@@ -12,9 +13,7 @@ class CategoryRuleService:
         self.db = db
 
     async def create(self, user_id: str, data: CategoryRuleCreate) -> dict:
-        cat_result = await self.db.execute(select(Category).where(Category.id == data.category_id, Category.user_id == user_id))
-        if not cat_result.scalar_one_or_none():
-            raise HTTPException(status_code=404, detail="Category not found")
+        await require_owned_category(self.db, user_id, data.category_id)
         rule = CategoryRule(user_id=user_id, **data.model_dump())
         self.db.add(rule)
         await self.db.flush()
@@ -38,6 +37,7 @@ class CategoryRuleService:
 
     async def update(self, user_id: str, rule_id: str, data: CategoryRuleUpdate) -> dict:
         rule = await self.get_by_id(user_id, rule_id)
+        await require_owned_category(self.db, user_id, data.category_id, current=rule.category_id)
         for field, value in data.model_dump(exclude_unset=True).items():
             setattr(rule, field, value)
         await self.db.flush()
@@ -51,7 +51,14 @@ class CategoryRuleService:
 
     async def match_transaction(self, user_id: str, description: str, merchant: str = None, amount: float = None):
         result = await self.db.execute(
-            select(CategoryRule).where(CategoryRule.user_id == user_id, CategoryRule.is_active == True, CategoryRule.deleted_at.is_(None))
+            select(CategoryRule).join(Category, Category.id == CategoryRule.category_id).where(
+                CategoryRule.user_id == user_id,
+                CategoryRule.is_active == True,
+                CategoryRule.deleted_at.is_(None),
+                # Never assign a category the user does not have.
+                Category.user_id == user_id,
+                Category.deleted_at.is_(None),
+            )
         )
         rules = list(result.scalars().all())
         best = None

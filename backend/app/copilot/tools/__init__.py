@@ -47,7 +47,7 @@ FINANCE_TOOLS: dict[str, dict[str, Any]] = {
             "type": "function",
             "function": {
                 "name": "get_budget_health",
-                "description": "Get budget vs actual spending for all active budgets this month. Returns each budget's status (on_track, warning, over).",
+                "description": "Get budget vs actual spending for all active budgets, each over its own current period. Returns each budget's status (on_track, warning, over).",
                 "parameters": {
                     "type": "object",
                     "properties": {},

@@ -1,10 +1,15 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 from datetime import datetime, timezone
+from decimal import Decimal
 from app.models.account import Account
 from app.models.transaction import Transaction
 from app.schemas.account import AccountCreate, AccountUpdate
 from fastapi import HTTPException, status
+
+
+def _to_cents(value) -> Decimal:
+    return Decimal(str(value or 0)).quantize(Decimal("0.01"))
 
 
 class AccountService:
@@ -58,12 +63,24 @@ class AccountService:
 
     async def update(self, user_id: str, account_id: str, data: AccountUpdate) -> Account:
         account = await self.db.execute(
-            select(Account).where(Account.id == account_id, Account.user_id == user_id, Account.deleted_at.is_(None))
+            select(Account).where(Account.id == account_id, Account.user_id == user_id, Account.deleted_at.is_(None)).with_for_update()
         )
         account = account.scalar_one_or_none()
         if not account:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Account not found")
-        for field, value in data.model_dump(exclude_unset=True).items():
+        changes = data.model_dump(exclude_unset=True)
+        new_balance = changes.pop("balance", None)
+        expected = changes.pop("expected_balance", None)
+        if new_balance is not None:
+            if expected is None:
+                raise HTTPException(status_code=422, detail="expected_balance is required to change the balance")
+            if _to_cents(expected) != _to_cents(account.balance):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="The balance changed since you opened this account. Check the new balance and try again.",
+                )
+            account.balance = _to_cents(new_balance)
+        for field, value in changes.items():
             setattr(account, field, value)
         await self.db.flush()
         await self.db.refresh(account)

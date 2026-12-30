@@ -63,11 +63,11 @@
 | File | Models | Validation |
 |------|--------|------------|
 | `auth.py` | `UserCreate EmailStr pwd 8+ upper/lower/digit/special full_name` `UserLogin` `TokenResponse bearer` `TokenRefresh` `UserResponse is_admin/is_verified/onboarding/settings` `ChangePassword` `UpdateProfile whitelist currency/notifications/theme/language` | |
-| `account.py` | `AccountCreate name max100 type checking/savings/credit/investment/cash/loan/other balance currency USD icon/color` `AccountUpdate no balance (no overwrite)` `AccountResponse/Summary total_income/expenses/count` | `loan\|other` added |
+| `account.py` | `AccountCreate name max100 type checking/savings/credit/investment/cash/loan/other balance currency USD icon/color` `AccountUpdate balance needs expected_balance (409 if stale, no overwrite)` `AccountResponse/Summary total_income/expenses/count` | `loan\|other` added |
 | `category.py` | `CategoryCreate name 1-80 type income\|expense icon/color parent_id sort_order 0-10000` `CategoryUpdate` `CategoryResponse/WithChildren` | |
 | `transaction.py` | `TransactionCreate account_id category_id? amount gt0 type income\|expense\|transfer description merchant? date notes? tags is_split` `TransactionUpdate amount gt0 description 1-500 merchant120 notes2000` `TransactionResponse+PaginatedTransactions` `FilterParams page1 page_size50 sort whitelisted merchant/search escaped` | `_escape_like` |
 | `category_rule.py` | `CategoryRuleCreate category_id contains_keyword merchant_name min/max priority` `RuleResponse confidence hit/miss` | |
-| `budget.py` | `BudgetCreate category_id? amount gt0 period weekly\|monthly\|quarterly\|yearly start_date end_date rollover` `BudgetUpdate gt0 pattern weekly` `BudgetResponse spent/remaining/percentage` | weekly added |
+| `budget.py` | `BudgetCreate category_id? amount gt0 period weekly\|monthly\|quarterly\|yearly start_date end_date rollover` `BudgetUpdate gt0 pattern weekly category_id start_date` `BudgetResponse spent/remaining/percentage` | weekly added |
 | `recurring.py` | `RecurringCreate amount gt0 type income\|expense desc merchant frequency daily/weekly/biweekly/monthly/quarterly/yearly interval 1-365 next_date end_date` `RecurringUpdate same` | |
 | `goal.py` | `GoalCreate name 200 target>0 current deadline category_id icon/color monthly notes` `GoalResponse progress% days_remaining suggested_monthly` | |
 | `alert.py` | `AlertCreate type title message severity info related_amount` `AlertPreferenceUpdate` `AlertResponse` | 8 types |

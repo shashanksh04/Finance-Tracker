@@ -4,12 +4,12 @@ import { TrendingUp, TrendingDown } from 'lucide-react';
 interface StatCardProps {
   label: string;
   value: string;
-  change?: number;
+  note?: { text: string; positive: boolean };
   icon: ReactNode;
   color?: string;
 }
 
-export function StatCard({ label, value, change, icon, color = 'primary' }: StatCardProps) {
+export function StatCard({ label, value, note, icon, color = 'primary' }: StatCardProps) {
   const colorMap: Record<string, string> = {
     primary: 'bg-primary-50 dark:bg-primary-900/30 text-primary-600 dark:text-primary-400',
     emerald: 'bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400',
@@ -28,15 +28,15 @@ export function StatCard({ label, value, change, icon, color = 'primary' }: Stat
         </div>
       </div>
       <span className="stat-value">{value}</span>
-      {change !== undefined && (
+      {note && (
         <div className="flex items-center gap-1">
-          {change >= 0 ? (
+          {note.positive ? (
             <TrendingUp className="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-400" />
           ) : (
             <TrendingDown className="w-3.5 h-3.5 text-red-500 dark:text-red-400" />
           )}
-          <span className={change >= 0 ? 'stat-change stat-change-positive' : 'stat-change stat-change-negative'}>
-            {Math.abs(change)}% vs last month
+          <span className={note.positive ? 'stat-change stat-change-positive' : 'stat-change stat-change-negative'}>
+            {note.text}
           </span>
         </div>
       )}

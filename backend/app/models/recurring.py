@@ -1,6 +1,7 @@
 import uuid
+from datetime import date
 from sqlalchemy import Column, String, Boolean, DateTime, Numeric, Integer, Text, Date, ForeignKey, Index
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import relationship, validates
 from sqlalchemy.sql import func
 from app.core.database import Base
 
@@ -22,6 +23,9 @@ class RecurringTransaction(Base):
     frequency = Column(String, nullable=False)
     interval_value = Column(Integer, default=1)
     next_date = Column(Date, nullable=False)
+    # Day of month the schedule is meant for, so the 31st survives a short
+    # month. NULL (rows older than this column) means next_date's own day.
+    anchor_day = Column(Integer, nullable=True)
     end_date = Column(Date, nullable=True)
     is_active = Column(Boolean, default=True)
     deleted_at = Column(DateTime, nullable=True)
@@ -33,3 +37,10 @@ class RecurringTransaction(Base):
     category = relationship("Category", back_populates="recurring_transactions")
     transactions = relationship("Transaction", back_populates="recurring")
     bills = relationship("Bill", back_populates="recurring")
+
+    @validates("next_date")
+    def _reset_anchor_day(self, _key, value):
+        """Picking a new date picks a new day; re-saving the same date does not."""
+        if value != self.next_date:
+            self.anchor_day = value.day if isinstance(value, date) else None
+        return value

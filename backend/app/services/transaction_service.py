@@ -6,12 +6,16 @@ from sqlalchemy.orm import joinedload
 from app.models.transaction import Transaction
 from app.models.account import Account
 from app.models.category import Category
+from app.services.ownership import require_owned_category
 from app.schemas.transaction import TransactionCreate, TransactionUpdate, TransactionFilterParams
 from fastapi import HTTPException, status
 import math
 from datetime import datetime, timezone
 
 logger = logging.getLogger(__name__)
+
+# Optional fields where an explicit null in an update means "clear this".
+CLEARABLE_FIELDS = {"category_id", "merchant", "notes", "tags"}
 
 
 def _escape_like(value: str) -> str:
@@ -36,6 +40,7 @@ class TransactionService:
         if not account:
             raise HTTPException(status_code=404, detail="Account not found")
         category_id = data.category_id or None
+        await require_owned_category(self.db, user_id, category_id)
         auto_rule_id = None
         if not category_id:
             # 1. Try rule-based matching first (precise)
@@ -173,8 +178,25 @@ class TransactionService:
         old_type = txn.type
         old_account_id = txn.account_id
         old_category_id = txn.category_id
+        if old_type == "transfer" or data.type == "transfer":
+            raise HTTPException(status_code=400, detail="Transfer type not supported for single-leg update - use dedicated transfer flow")
+        new_account_id = data.account_id or old_account_id
+        # Scoped to the user so an update can never touch someone else's
+        # balance; locked in id order so opposite moves cannot deadlock.
+        res = await self.db.execute(
+            select(Account)
+            .where(Account.id.in_({old_account_id, new_account_id}), Account.user_id == user_id)
+            .order_by(Account.id)
+            .with_for_update()
+        )
+        accounts = {a.id: a for a in res.scalars().all()}
+        old_account = accounts.get(old_account_id)
+        new_account = accounts.get(new_account_id)
+        if new_account_id != old_account_id and (new_account is None or new_account.deleted_at is not None):
+            raise HTTPException(status_code=404, detail="Account not found")
+        await require_owned_category(self.db, user_id, data.category_id, current=old_category_id)
         for field, value in data.model_dump(exclude_unset=True).items():
-            if value is not None:
+            if value is not None or field in CLEARABLE_FIELDS:
                 setattr(txn, field, value)
         if data.category_id is not None and data.category_id != old_category_id:
             from app.services.category_rule_service import CategoryRuleService
@@ -186,30 +208,13 @@ class TransactionService:
                 await CategorizationService(self.db).learn_from_correction(user_id, txn.merchant, data.category_id)
             except Exception:
                 logger.exception("Categorization learning failed; update proceeding")
-        new_account_id = txn.account_id
         new_amount = _to_decimal(txn.amount)
-        new_type = txn.type
-        if new_type == "transfer" or old_type == "transfer":
-            raise HTTPException(status_code=400, detail="Transfer type not supported for single-leg update - use dedicated transfer flow")
-        if old_account_id and old_account_id == new_account_id:
-            res = await self.db.execute(select(Account).where(Account.id == old_account_id, Account.deleted_at.is_(None)).with_for_update())
-            acct = res.scalar_one_or_none()
-            if acct:
-                cur = _to_decimal(acct.balance)
-                refund = old_amount if old_type == "expense" else -old_amount
-                charge = new_amount if new_type == "income" else -new_amount
-                acct.balance = cur + refund + charge
-        else:
-            if old_account_id:
-                res_old = await self.db.execute(select(Account).where(Account.id == old_account_id).with_for_update())
-                old_account = res_old.scalar_one_or_none()
-                if old_account:
-                    old_account.balance = _to_decimal(old_account.balance) + (old_amount if old_type == "expense" else -old_amount)
-            if new_account_id:
-                res_new = await self.db.execute(select(Account).where(Account.id == new_account_id, Account.deleted_at.is_(None)).with_for_update())
-                new_account = res_new.scalar_one_or_none()
-                if new_account:
-                    new_account.balance = _to_decimal(new_account.balance) + (new_amount if new_type == "income" else -new_amount)
+        # Reverse the old effect, then apply the new one. When the account is
+        # unchanged both lines act on the same object.
+        if old_account:
+            old_account.balance = _to_decimal(old_account.balance) + (old_amount if old_type == "expense" else -old_amount)
+        if new_account:
+            new_account.balance = _to_decimal(new_account.balance) + (new_amount if txn.type == "income" else -new_amount)
         await self.db.flush()
         await self.db.refresh(txn)
         return await self._enrich(txn)
@@ -224,7 +229,7 @@ class TransactionService:
         if txn.type == "transfer":
             raise HTTPException(status_code=400, detail="Transfer delete not supported - use dedicated transfer flow")
         txn.deleted_at = datetime.now(timezone.utc).replace(tzinfo=None)
-        res = await self.db.execute(select(Account).where(Account.id == txn.account_id).with_for_update())
+        res = await self.db.execute(select(Account).where(Account.id == txn.account_id, Account.user_id == user_id).with_for_update())
         account = res.scalar_one_or_none()
         if account:
             amt = _to_decimal(txn.amount)

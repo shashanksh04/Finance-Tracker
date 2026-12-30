@@ -17,6 +17,10 @@ class AccountUpdate(BaseModel):
     icon: Optional[str] = Field(default=None, max_length=32)
     color: Optional[str] = Field(default=None, max_length=16)
     is_archived: Optional[bool] = None
+    # A new balance must come with the one it replaces, so a form opened before
+    # a transaction was posted cannot overwrite that transaction's effect.
+    balance: Optional[float] = Field(default=None, gt=-1e12, lt=1e12)
+    expected_balance: Optional[float] = Field(default=None, gt=-1e12, lt=1e12)
 
 class AccountResponse(BaseModel):
     id: str
