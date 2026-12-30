@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.category import Category
 from app.models.transaction import Transaction
 from app.models.transaction_split import TransactionSplit
+from app.services.ownership import require_owned_category
 
 # A split transaction gives one row per share; any other gives itself.
 LINE_AMOUNT = func.coalesce(TransactionSplit.amount, Transaction.amount)
@@ -42,8 +43,17 @@ def check_shares(shares: list[tuple[str | None, float]], total) -> list[tuple[st
         raise HTTPException(status_code=422, detail="Each part of a split must be greater than 0")
     total = Decimal(str(total)).quantize(cent)
     if (added := sum(amount for _, amount in rounded)) != total:
-        raise HTTPException(status_code=422, detail=f"The split adds up to {added}, but the transaction is {total}")
+        raise HTTPException(status_code=422, detail=f"The split adds up to {added}, but the amount is {total}")
     return rounded
+
+
+async def owned_shares(db: AsyncSession, user_id: str, shares, total, known=()) -> list[tuple[str | None, Decimal]]:
+    """The shares a client sent, checked. `known` categories are already stored and may since be deleted."""
+    checked = check_shares([(s.category_id, s.amount) for s in shares], total)
+    for category_id, _ in checked:
+        if category_id not in known:
+            await require_owned_category(db, user_id, category_id)
+    return checked
 
 
 async def replace_shares(db: AsyncSession, transaction_id: str, shares: list[tuple[str | None, Decimal]]) -> None:

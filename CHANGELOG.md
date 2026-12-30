@@ -29,6 +29,9 @@ were never given release notes at the time; they are recorded here for the first
 - **Split transactions** — tap **Split** next to a transaction's category to divide it between
   several. Budgets, analysis, the dashboard and the copilot count each category's share; the account
   balance still changes once. Adds the `transaction_splits` table (migration `f2b3c4d5e6a7`).
+  Scanned bills can be split before they are saved. A recurring payment can be split too, and each
+  payment it posts is split the same way (migration `a3c4d5e6f7b8`).
+- **Categories for recurring payments** — the form now has a category; before, it could not be set there.
 - **Card statements** — set a card's statement day and credit limit to see the amount due, due date,
   minimum payment and credit left. **Pay card** offers the amount due, the minimum or the full
   balance. **Edit statement** replaces the calculated figures with the bank's own. A new alert warns

@@ -54,9 +54,9 @@ None known.
 
 - **Transfer extras.** Transfers work between two accounts in the same currency. There are no
   recurring or imported transfers, and no exchange rates.
-- **Where splits can be made.** Only on the Transactions page: not for recurring, imported, scanned or
-  voice entries until they are saved, nor through the copilot. `/api/sync` does not carry the shares,
-  so changing a split transaction's amount through sync turns it back into a single category.
+- **Where splits can be made.** On the transaction, scanned bill and recurring forms: not for imported or
+  voice entries until they are saved, nor through the copilot. `/api/sync` cannot change a split, so
+  changing the amount of a split transaction or recurring payment through it ends the split.
 - **Card statements are calculated.** Interest and bank fees count only once entered as transactions,
   the minimum is a percentage estimate, and only the latest closed statement is kept.
 - **Weekly budget period.** The endpoint accepts `weekly` and the UI offers it, but until v1.1.0

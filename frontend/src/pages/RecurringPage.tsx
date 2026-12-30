@@ -9,7 +9,10 @@ import { PageHeader } from '../components/ui/PageHeader';
 import { Modal } from '../components/ui/Modal';
 import { LoadingSpinner } from '../components/ui/LoadingSpinner';
 import { EmptyState } from '../components/ui/EmptyState';
-import { formatCurrency, formatDate, cn, todayISO } from '../utils/format';
+import { formatCurrency, formatDate, cn, getErrorMessage, todayISO } from '../utils/format';
+import { useSplit } from '../hooks/useSplit';
+import { splitLabel } from '../utils/splits';
+import { CategoryField } from '../components/CategoryField';
 import toast from 'react-hot-toast';
 
 export function RecurringPage() {
@@ -19,13 +22,15 @@ export function RecurringPage() {
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
   const [editing, setEditing] = useState<RecurringTransaction | null>(null);
-  const { register, handleSubmit: formSubmit, reset, formState: { errors } } = useForm<RecurringForm>({
+  const { register, handleSubmit: formSubmit, reset, setValue, watch, formState: { errors } } = useForm<RecurringForm>({
     resolver: zodResolver(recurringSchema),
     defaultValues: {
       account_id: '', category_id: '', amount: 0, type: 'expense', description: '',
       merchant: '', frequency: 'monthly', interval_value: 1, next_date: todayISO(), end_date: ''
     },
   });
+
+  const split = useSplit();
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -41,6 +46,7 @@ export function RecurringPage() {
 
   const openCreate = () => {
     setEditing(null);
+    split.change(null);
     reset({
       account_id: accounts[0]?.id || '', category_id: '', amount: 0, type: 'expense',
       description: '', merchant: '', frequency: 'monthly', interval_value: 1,
@@ -51,6 +57,7 @@ export function RecurringPage() {
 
   const openEdit = (item: RecurringTransaction) => {
     setEditing(item);
+    split.load(item.splits);
     reset({
       account_id: item.account_id, category_id: item.category_id || '', amount: item.amount,
       type: item.type, description: item.description, merchant: item.merchant || '',
@@ -61,12 +68,14 @@ export function RecurringPage() {
   };
 
   const onSubmit = async (data: RecurringForm) => {
+    const splits = split.resolve(data.amount);
+    if (!splits) return;
     try {
-      const payload = { ...data, end_date: data.end_date || null, category_id: data.category_id || null };
+      const payload = { ...data, end_date: data.end_date || null, category_id: splits.length ? null : data.category_id || null, splits };
       if (editing) { await recurringApi.update(editing.id, payload); toast.success('Updated'); }
       else { await recurringApi.create(payload); toast.success('Created'); }
       setShowModal(false); load();
-    } catch (err: any) { toast.error(err?.response?.data?.detail || 'Failed to save'); }
+    } catch (err: any) { toast.error(getErrorMessage(err, 'Failed to save')); }
   };
 
   const handleDelete = async (id: string) => {
@@ -102,6 +111,7 @@ export function RecurringPage() {
                   </div>
                   <p className="text-xs text-surface-500 dark:text-surface-400">
                     {item.frequency} {item.interval_value > 1 ? `(every ${item.interval_value})` : ''} · Next: {formatDate(item.next_date)} · {item.account_name}
+                    {item.splits?.length ? ` · Split: ${splitLabel(item.splits)}` : item.category_name && ` · ${item.category_name}`}
                   </p>
                 </div>
                 <div className="text-right">
@@ -128,8 +138,10 @@ export function RecurringPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="input-label">Type</label>
-              <select {...register('type')} className="select-field">
-                <option value="expense">Expense</option><option value="income">Income</option>
+              <select {...register('type', { onChange: () => { setValue('category_id', ''); split.change(null); } })} className="select-field">
+                {/* The type cannot change once saved. */}
+                {editing?.type !== 'income' && <option value="expense">Expense</option>}
+                {editing?.type !== 'expense' && <option value="income">Income</option>}
               </select>
             </div>
             <div>
@@ -151,6 +163,8 @@ export function RecurringPage() {
             <input type="text" {...register('description')} className="input-field" />
             {errors.description && <p className="text-xs text-red-500 mt-1">{errors.description.message}</p>}
           </div>
+          <CategoryField split={split} total={Number(watch('amount'))} categories={categories.filter((c) => c.type === watch('type'))} current={editing}
+            value={watch('category_id') || ''} onChange={(id) => setValue('category_id', id)} />
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="input-label">Frequency</label>

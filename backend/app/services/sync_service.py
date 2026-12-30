@@ -279,13 +279,17 @@ class SyncService:
             if result.scalar_one_or_none() is None:
                 raise HTTPException(status_code=404, detail=f"{label} not found")
 
-    async def _keep_split_valid(self, txn: Transaction, values: dict) -> None:
+    async def _keep_split_valid(self, item: Transaction | RecurringTransaction, values: dict) -> None:
         """Sync carries no shares, so a new amount or type ends a split; otherwise it stays."""
-        if not txn.is_split:
+        recurring = isinstance(item, RecurringTransaction)
+        if not (item.splits if recurring else item.is_split):
             return
-        if values.get("amount", txn.amount) != txn.amount or values.get("type", txn.type) != txn.type:
-            await replace_shares(self.db, txn.id, [])
-            txn.is_split = False
+        if values.get("amount", item.amount) != item.amount or values.get("type", item.type) != item.type:
+            if recurring:
+                item.splits = None
+            else:
+                await replace_shares(self.db, item.id, [])
+                item.is_split = False
         else:
             values.pop("category_id", None)
 
@@ -360,7 +364,9 @@ class SyncService:
                         values = _writable_values(model, record_data, writable, creating=False)
                         if model is Transaction:
                             _check_transaction(values, obj)
+                        if model in (Transaction, RecurringTransaction):
                             await self._keep_split_valid(obj, values)
+                        if model is Transaction:
                             _count_effects(balance_changes, obj, sign=-1)
                         for field, value in values.items():
                             setattr(obj, field, value)

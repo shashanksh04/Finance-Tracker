@@ -120,7 +120,7 @@
 | `category_service.py` | CRUD `deleted_at sort_order` wrapped |
 | `category_rule_service.py` | `match` `deleted_at` `record_hit +0.05 max1` `learn_from_correction -0.15 disable <0.2` new merchant/first-word 0.6 |
 | `transaction_service.py` | `create FOR UPDATE Decimal +income/-else record_hit` `get_filtered joinedload VALID_SORT _escape_like` enrich cached relation `update` single lock same-account `refund+charge` `delete` soft refund `FOR UPDATE`; transfers are one row `account_id -> to_account_id`; `_lock_accounts` `_check_transfer` |
-| `splits.py` | Split transactions. Anything totalling by category must use its `by_category`, `LINE_AMOUNT` and `LINE_CATEGORY`; frontend `components/SplitEditor.tsx`, `utils/splits.ts` |
+| `splits.py` | Split transactions. Anything totalling by category must use its `by_category`, `LINE_AMOUNT` and `LINE_CATEGORY`; frontend `components/CategoryField.tsx`, `components/SplitEditor.tsx`, `hooks/useSplit.ts`, `utils/splits.ts` |
 | `card_statement.py` | A card's latest statement, calculated from its transactions; frontend `components/CardStatement.tsx` |
 | `push_service.py` + `core/webpush.py` | Phone notifications: devices, delivery, encryption. `api/routes/push.py`; frontend `services/push.ts`, `public/sw.js` |
 | `updates.py` | `apply_changes(record, changes)`: partial update, null ignored for required columns |
@@ -258,6 +258,7 @@ Health: `GET /api/health` + `GET /health 200` + docker healthchecks.
 | `backend/app/schemas/analysis.py` | `CashflowProjectionResponse`, `CashflowBucket`, `CashflowLowestPoint` — 14 fields, fully declared (unlike the 25 untyped operations). A contract test pins the service output to the schema, because a required field the service omits 500s at runtime while every other test still passes |
 | `backend/app/api/routes/analysis.py` | `GET /api/analysis/cashflow` (`days` 7–365 default 90, `account_id` optional) |
 | `backend/app/services/recurring_service.py` | `calculate_next_date()` promoted from private `_calculate_next_date` so the projection and the hourly Celery job share one date-roll implementation |
+| `backend/alembic/versions/a3c4d5e6f7b8_add_recurring_splits.py` | `recurring_transactions.splits` |
 | `backend/alembic/versions/f2b3c4d5e6a7_add_transaction_splits.py` | Category shares of split transactions |
 | `backend/alembic/versions/e1a2b3c4d5f6_add_card_statements.py` | Credit limit and statement fields on accounts |
 | `backend/alembic/versions/d0f1a2b3c4d5_add_push_subscriptions.py` | Devices that receive notifications |

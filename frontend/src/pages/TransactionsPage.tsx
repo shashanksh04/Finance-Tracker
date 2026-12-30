@@ -12,10 +12,11 @@ import { DataTable } from '../components/ui/DataTable';
 import { Modal } from '../components/ui/Modal';
 import { LoadingSpinner } from '../components/ui/LoadingSpinner';
 import { formatCurrency, formatDate, cn, getErrorMessage, todayISO } from '../utils/format';
-import { withCurrentAccount, withCurrentCategory } from '../utils/formOptions';
+import { withCurrentAccount } from '../utils/formOptions';
 import { amountStyle } from '../utils/transactions';
-import { resolveSplit, splitLabel, SplitRow } from '../utils/splits';
-import { SplitEditor } from '../components/SplitEditor';
+import { splitLabel } from '../utils/splits';
+import { useSplit } from '../hooks/useSplit';
+import { CategoryField } from '../components/CategoryField';
 import toast from 'react-hot-toast';
 
 export function TransactionsPage() {
@@ -34,10 +35,9 @@ export function TransactionsPage() {
   });
   const txnType = watchForm('type');
   const isTransfer = txnType === 'transfer';
-  const [splitRows, setSplitRows] = useState<SplitRow[] | null>(null);
-  const [splitError, setSplitError] = useState('');
-  const changeSplit = (rows: SplitRow[] | null) => { setSplitRows(rows); setSplitError(''); };
-  const changeType = (type: Transaction['type']) => { setValue('type', type); setValue('category_id', ''); changeSplit(null); };
+  const split = useSplit();
+  const scanSplit = useSplit();
+  const changeType = (type: Transaction['type']) => { setValue('type', type); setValue('category_id', ''); split.change(null); };
   const [ocrScan, setOcrScan] = useState<{ amount: number; description: string; merchant: string; date: string; account_id: string; category_id: string } | null>(null);
   const [scanning, setScanning] = useState(false);
   const [showImport, setShowImport] = useState(false);
@@ -63,13 +63,13 @@ export function TransactionsPage() {
     return () => abort.abort();
   }, []);
 
-  const openCreate = () => { setEditing(null); changeSplit(null); reset({ account_id: accounts[0]?.id || '', to_account_id: '', category_id: '', amount: 0, type: 'expense', description: '', merchant: '', date: todayISO() }); setShowModal(true); };
-  const openEdit = (txn: Transaction) => { setEditing(txn); changeSplit(txn.splits?.length ? txn.splits.map((s) => ({ ...s, category_id: s.category_id || '', amount: String(s.amount) })) : null); reset({ account_id: txn.account_id, to_account_id: txn.to_account_id || '', category_id: txn.category_id || '', amount: txn.amount, type: txn.type, description: txn.description, merchant: txn.merchant || '', date: txn.date }); setShowModal(true); };
+  const openCreate = () => { setEditing(null); split.change(null); reset({ account_id: accounts[0]?.id || '', to_account_id: '', category_id: '', amount: 0, type: 'expense', description: '', merchant: '', date: todayISO() }); setShowModal(true); };
+  const openEdit = (txn: Transaction) => { setEditing(txn); split.load(txn.splits); reset({ account_id: txn.account_id, to_account_id: txn.to_account_id || '', category_id: txn.category_id || '', amount: txn.amount, type: txn.type, description: txn.description, merchant: txn.merchant || '', date: txn.date }); setShowModal(true); };
 
   const onSubmit = async (form: TransactionForm) => {
-    const split = splitRows && !isTransfer ? resolveSplit(splitRows, form.amount) : { shares: [] };
-    if ('error' in split) { setSplitError(split.error); return; }
-    const data = { ...form, category_id: split.shares.length ? '' : form.category_id, splits: split.shares };
+    const splits = split.resolve(form.amount);
+    if (!splits) return;
+    const data = { ...form, category_id: splits.length ? '' : form.category_id, splits };
     try {
       if (editing) {
         await transactionsApi.update(editing.id, data);
@@ -100,6 +100,7 @@ export function TransactionsPage() {
     try {
       const { data } = await ocrApi.scan(file);
       if (data.confidence && data.confidence > 0) {
+        scanSplit.change(null);
         setOcrScan({
           amount: data.extracted_amount || 0,
           description: data.extracted_merchant || 'Bill payment',
@@ -120,10 +121,13 @@ export function TransactionsPage() {
     if (!ocrScan.account_id) { toast.error('Select an account'); return; }
     if (!ocrScan.amount || ocrScan.amount <= 0) { toast.error('Amount must be greater than 0'); return; }
     if (!ocrScan.description?.trim()) { toast.error('Description required'); return; }
+    const splits = scanSplit.resolve(ocrScan.amount);
+    if (!splits) return;
     try {
       await transactionsApi.create({
         account_id: ocrScan.account_id,
-        category_id: ocrScan.category_id || null,
+        category_id: splits.length ? null : ocrScan.category_id || null,
+        splits,
         amount: ocrScan.amount,
         type: 'expense',
         description: ocrScan.description.trim(),
@@ -223,21 +227,9 @@ export function TransactionsPage() {
               {withCurrentAccount(accounts, editing?.to_account_id, editing?.to_account_name).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
             </select>
             {errors.to_account_id && <p className="text-xs text-red-500 mt-1">{errors.to_account_id.message}</p>}
-          </div> : splitRows ? <SplitEditor rows={splitRows} total={Number(watchForm('amount'))} error={splitError} onChange={changeSplit}
-            categories={categories.filter((c) => c.type === txnType)}
-            onCancel={() => { setValue('category_id', splitRows[0].category_id); changeSplit(null); }} /> : <div>
-            <div className="flex items-center justify-between">
-              <label className="input-label">Category</label>
-              <button type="button" onClick={() => changeSplit([{ category_id: watchForm('category_id') || '', amount: '', ...(editing?.category_id === watchForm('category_id') && { category_name: editing?.category_name, category_icon: editing?.category_icon }) }, { category_id: '', amount: '' }])}
-                className="text-xs text-primary-600 dark:text-primary-400 font-medium">Split</button>
-            </div>
-            <select {...register('category_id')} className="select-field">
-              <option value="">No category</option>
-              {withCurrentCategory((categories || []).filter((c) => c.type === txnType), editing?.type === txnType ? editing : null).map((c) => (
-                <option key={c.id} value={c.id}>{c.icon || ''} {c.name}</option>
-              ))}
-            </select>
-          </div>}
+          </div> : <CategoryField split={split} total={Number(watchForm('amount'))}
+            categories={categories.filter((c) => c.type === txnType)} current={editing?.type === txnType ? editing : null}
+            value={watchForm('category_id') || ''} onChange={(id) => setValue('category_id', id)} />}
           <div>
             <label className="input-label">Description</label>
             <input type="text" {...register('description')}
@@ -299,16 +291,8 @@ export function TransactionsPage() {
                 </select>
               </div>
             </div>
-            <div>
-              <label className="input-label">Category</label>
-              <select value={ocrScan.category_id} onChange={(e) => setOcrScan({ ...ocrScan, category_id: e.target.value })}
-                className="select-field">
-                <option value="">No category</option>
-                {categories.filter((c) => c.type === 'expense').map((c) => (
-                  <option key={c.id} value={c.id}>{c.icon || ''} {c.name}</option>
-                ))}
-              </select>
-            </div>
+            <CategoryField split={scanSplit} total={ocrScan.amount} categories={categories.filter((c) => c.type === 'expense')}
+              value={ocrScan.category_id} onChange={(id) => setOcrScan({ ...ocrScan, category_id: id })} />
             <div className="flex justify-end gap-3 pt-2">
               <button type="button" onClick={() => setOcrScan(null)} className="btn-secondary">Cancel</button>
               <button onClick={confirmOcrTransaction} className="btn-primary"><Receipt className="w-4 h-4" /> Create Transaction</button>

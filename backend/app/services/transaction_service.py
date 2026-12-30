@@ -8,7 +8,7 @@ from app.models.account import Account
 from app.models.category import Category
 from app.services.ledger import balance_effects
 from app.services.ownership import require_owned_category
-from app.services.splits import check_shares, in_category, load_shares, replace_shares
+from app.services.splits import in_category, load_shares, owned_shares, replace_shares
 from app.schemas.transaction import TransactionCreate, TransactionUpdate, TransactionFilterParams
 from fastapi import HTTPException, status
 import math
@@ -42,9 +42,7 @@ class TransactionService:
             self._check_transfer(accounts, data.account_id, data.to_account_id)
         shares = []
         if data.splits and not is_transfer:
-            shares = check_shares([(s.category_id, s.amount) for s in data.splits], data.amount)
-            for share_category_id, _ in shares:
-                await require_owned_category(self.db, user_id, share_category_id)
+            shares = await owned_shares(self.db, user_id, data.splits, data.amount)
         category_id = None if is_transfer or shares else data.category_id or None
         await require_owned_category(self.db, user_id, category_id)
         auto_rule_id = None
@@ -252,12 +250,8 @@ class TransactionService:
         elif "splits" in data.model_fields_set:
             shares = data.splits or []
             if shares:
-                shares = check_shares([(s.category_id, s.amount) for s in shares], data.amount or txn.amount)
-                # Ones already here may have been deleted since.
                 known = {old_category_id, *(s["category_id"] for s in (await load_shares(self.db, [txn.id])).get(txn.id, []))}
-                for share_category_id, _ in shares:
-                    if share_category_id not in known:
-                        await require_owned_category(self.db, user_id, share_category_id)
+                shares = await owned_shares(self.db, user_id, shares, data.amount or txn.amount, known)
         elif txn.is_split and (
             data.category_id or (data.type or old_type) != old_type
             or (data.amount is not None and round(_to_decimal(data.amount), 2) != txn.amount)

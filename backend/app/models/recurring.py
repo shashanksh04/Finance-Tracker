@@ -1,6 +1,6 @@
 import uuid
 from datetime import date
-from sqlalchemy import Column, String, Boolean, DateTime, Numeric, Integer, Text, Date, ForeignKey, Index, text
+from sqlalchemy import Column, String, Boolean, DateTime, Numeric, Integer, Text, Date, JSON, ForeignKey, Index, text
 from sqlalchemy.orm import relationship, validates
 from sqlalchemy.sql import func
 from app.core.database import Base
@@ -16,6 +16,8 @@ class RecurringTransaction(Base):
     user_id = Column(String(36), ForeignKey("users.id"), nullable=False)
     account_id = Column(String(36), ForeignKey("accounts.id"), nullable=False)
     category_id = Column(String(36), ForeignKey("categories.id"), nullable=True)
+    # [{category_id, amount}] when split; category_id above is then empty.
+    splits = Column(JSON(none_as_null=True), nullable=True)
     amount = Column(Numeric(14, 2), nullable=False)
     type = Column(String, nullable=False)
     description = Column(Text, nullable=False)

@@ -9,7 +9,9 @@ import { PageHeader } from '../components/ui/PageHeader';
 import { Modal } from '../components/ui/Modal';
 import { LoadingSpinner } from '../components/ui/LoadingSpinner';
 import { EmptyState } from '../components/ui/EmptyState';
-import { formatCurrency, formatDate, cn, todayISO, daysUntil } from '../utils/format';
+import { useSplit } from '../hooks/useSplit';
+import { CategoryField } from '../components/CategoryField';
+import { formatCurrency, formatDate, cn, getErrorMessage, todayISO, daysUntil } from '../utils/format';
 import toast from 'react-hot-toast';
 
 export function BillsPage() {
@@ -26,6 +28,7 @@ export function BillsPage() {
   const [verifyBill, setVerifyBill] = useState<Bill | null>(null);
   const [verifyForm, setVerifyForm] = useState({ amount: 0, description: '', merchant: '', date: '', account_id: '', category_id: '' });
   const [verifying, setVerifying] = useState(false);
+  const split = useSplit();
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -65,6 +68,7 @@ export function BillsPage() {
       const { data } = await billsApi.upload(billId, file);
       e.target.value = '';
       if (data.confidence && data.confidence > 0) {
+        split.change(null);
         setVerifyBill(data);
         setVerifyForm({
           amount: data.extracted_amount || 0,
@@ -84,11 +88,14 @@ export function BillsPage() {
   const createTransactionFromBill = async () => {
     if (!verifyBill) return;
     if (!verifyForm.account_id) { toast.error('Please select an account'); return; }
+    const splits = split.resolve(verifyForm.amount);
+    if (!splits) return;
     setVerifying(true);
     try {
       await transactionsApi.create({
         account_id: verifyForm.account_id,
-        category_id: verifyForm.category_id || null,
+        category_id: splits.length ? null : verifyForm.category_id || null,
+        splits,
         amount: verifyForm.amount,
         type: 'expense',
         description: verifyForm.description || verifyBill.name,
@@ -99,7 +106,7 @@ export function BillsPage() {
       toast.success('Transaction created from bill');
       setVerifyBill(null);
       load();
-    } catch (err: any) { toast.error(err?.response?.data?.detail || 'Failed to create transaction'); } finally { setVerifying(false); }
+    } catch (err: any) { toast.error(getErrorMessage(err, 'Failed to create transaction')); } finally { setVerifying(false); }
   };
 
   if (loading) return <section className="page-container"><LoadingSpinner size="lg" /></section>;
@@ -143,6 +150,7 @@ export function BillsPage() {
                   )}
                   {bill.file_path && !bill.is_paid && (
                     <button onClick={() => {
+                      split.change(null);
                       setVerifyBill(bill);
                       setVerifyForm({
                         amount: bill.extracted_amount || bill.amount,
@@ -240,16 +248,8 @@ export function BillsPage() {
                 </select>
               </div>
             </div>
-            <div>
-              <label className="input-label">Category</label>
-              <select value={verifyForm.category_id} onChange={(e) => setVerifyForm({ ...verifyForm, category_id: e.target.value })}
-                className="select-field">
-                <option value="">No category</option>
-                {categories.filter((c) => c.type === 'expense').map((c) => (
-                  <option key={c.id} value={c.id}>{c.icon || ''} {c.name}</option>
-                ))}
-              </select>
-            </div>
+            <CategoryField split={split} total={verifyForm.amount} categories={categories.filter((c) => c.type === 'expense')} current={verifyBill}
+              value={verifyForm.category_id} onChange={(id) => setVerifyForm({ ...verifyForm, category_id: id })} />
             <div className="flex justify-end gap-3 pt-2">
               <button type="button" onClick={() => setVerifyBill(null)} className="btn-secondary">Cancel</button>
               <button onClick={createTransactionFromBill} disabled={verifying || !verifyForm.account_id}

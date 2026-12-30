@@ -11,10 +11,12 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.copilot.tools.finance_tools import get_recent_transactions, get_spending_by_category
 from app.core.database import Base
 from app.models import Account, Budget, Category, Transaction, TransactionSplit, User
+from app.schemas.recurring import RecurringCreate, RecurringUpdate
 from app.schemas.transaction import TransactionCreate, TransactionFilterParams, TransactionUpdate
 from app.services.analysis_service import AnalysisService
 from app.services.budget_advisor_service import BudgetAdvisorService
 from app.services.budget_service import BudgetService
+from app.services.recurring_service import RecurringService
 from app.services.sync_service import SyncService
 from app.services.transaction_service import TransactionService
 
@@ -190,3 +192,57 @@ class TestSync:
         ended = await self._push(db, txn, amount=80, category_id="food")
         assert (ended["category_id"], ended["splits"]) == ("food", [])
         assert await _balance(db) == 920
+
+
+@pytest.mark.asyncio
+class TestRecurring:
+    async def _add(self, db, splits=(("food", 60), ("home", 40)), **kw):
+        fields = {"account_id": "mine", "type": "expense", "description": "Box", "frequency": "monthly", "amount": 100, "next_date": TODAY, **kw}
+        return await RecurringService(db).create("me", RecurringCreate(splits=_shares(*splits) if splits else None, **fields))
+
+    async def _change(self, db, item, **kw):
+        return await RecurringService(db).update("me", item["id"], RecurringUpdate(**kw))
+
+    async def test_posts_split_transactions(self, db):
+        item = await self._add(db, category_id="food")
+        assert item["category_id"] is None and [s["category_name"] for s in item["splits"]] == ["Food", "Home"]
+        await self._add(db, splits=None, category_id="food", amount=5)
+        assert len(await RecurringService(db).process_due()) == 2
+        page = await TransactionService(db).get_filtered("me", TransactionFilterParams())
+        assert sorted(_amounts(t) for t in page["items"]) == [[], [("food", 60), ("home", 40)]]
+        assert await _balance(db) == 895
+        spending = await get_spending_by_category(db, "me", USER, period="this_month")
+        assert {i["category"]: i["amount"] for i in spending["items"]} == {"Food": 65, "Home": 40}
+
+    async def test_bad_splits_are_refused(self, db):
+        item = await self._add(db)
+        for splits, code in (((("food", 100),), 422), ((("food", 60), ("home", 30)), 422), ((("food", 60), ("theirs", 40)), 404)):
+            for attempt in (self._add(db, splits=splits), self._change(db, item, splits=_shares(*splits))):
+                with pytest.raises(HTTPException) as e:
+                    await attempt
+                assert e.value.status_code == code
+
+    async def test_edits(self, db):
+        item = await self._add(db)
+        for change in ({"amount": 90}, {"category_id": "food"}):
+            with pytest.raises(HTTPException) as e:
+                await self._change(db, item, **change)
+            assert e.value.status_code == 422
+        assert len((await self._change(db, item, is_active=False, amount=100))["splits"]) == 2
+        (await db.get(Category, "home")).deleted_at = datetime(2026, 1, 1)
+        await db.flush()
+        assert _amounts(await self._change(db, item, amount=90, splits=_shares(("home", 50), ("food", 40)))) == [("home", 50), ("food", 40)]
+        single = await self._change(db, item, splits=[], category_id="food", amount=70)
+        assert (single["category_id"], single["splits"], single["amount"]) == ("food", [], 70)
+
+    async def test_sync(self, db):
+        item = await self._add(db)
+
+        async def push(**values):
+            row = {"id": item["id"], "updated_at": "2100-01-01T00:00:00", **values}
+            await SyncService(db).push_changes("me", {"recurring_transactions": {"updated": [row]}})
+            return await RecurringService(db).get_by_id("me", item["id"])
+        kept = await push(description="New", category_id="food", amount=100)
+        assert kept["description"] == "New" and kept["category_id"] is None and len(kept["splits"]) == 2
+        ended = await push(amount=80, category_id="food")
+        assert (ended["category_id"], ended["splits"]) == ("food", [])

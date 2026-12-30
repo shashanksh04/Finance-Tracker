@@ -1,6 +1,7 @@
 from pydantic import BaseModel, Field, FiniteFloat
-from typing import Optional
+from typing import List, Optional
 from datetime import datetime, date
+from app.schemas.transaction import SplitShare, SplitShareResponse
 
 class RecurringCreate(BaseModel):
     account_id: str
@@ -13,6 +14,8 @@ class RecurringCreate(BaseModel):
     interval_value: int = Field(default=1, ge=1, le=365)
     next_date: date
     end_date: Optional[date] = None
+    # Shares by category, adding up to amount; category_id is then ignored.
+    splits: Optional[List[SplitShare]] = Field(default=None, max_length=20)
 
 class RecurringUpdate(BaseModel):
     account_id: Optional[str] = None
@@ -25,6 +28,8 @@ class RecurringUpdate(BaseModel):
     next_date: Optional[date] = None
     end_date: Optional[date] = None
     is_active: Optional[bool] = None
+    # Left out: unchanged. Empty: no longer split.
+    splits: Optional[List[SplitShare]] = Field(default=None, max_length=20)
 
 class RecurringResponse(BaseModel):
     id: str
@@ -41,6 +46,7 @@ class RecurringResponse(BaseModel):
     next_date: date
     end_date: Optional[date] = None
     is_active: bool
+    splits: List[SplitShareResponse] = []
     created_at: datetime
     updated_at: Optional[datetime] = None
 

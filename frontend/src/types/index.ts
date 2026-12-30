@@ -173,6 +173,7 @@ export interface RecurringTransaction {
   next_date: string;
   end_date?: string;
   is_active: boolean;
+  splits: SplitShare[];
   created_at: string;
   updated_at?: string;
 }
