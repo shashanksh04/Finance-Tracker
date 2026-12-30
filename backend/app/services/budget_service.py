@@ -6,6 +6,7 @@ from app.models.budget import Budget
 from app.models.transaction import Transaction
 from app.schemas.budget import BudgetCreate, BudgetUpdate
 from app.services.ownership import require_owned_category
+from app.services.updates import apply_changes
 from fastapi import HTTPException, status
 
 
@@ -109,10 +110,7 @@ class BudgetService:
         if not budget:
             raise HTTPException(status_code=404, detail="Budget not found")
         await require_owned_category(self.db, user_id, data.category_id, current=budget.category_id)
-        for field, value in data.model_dump(exclude_unset=True).items():
-            # Null means "overall budget" and "no end date"; the rest are required.
-            if value is not None or field in ("category_id", "end_date"):
-                setattr(budget, field, value)
+        apply_changes(budget, data.model_dump(exclude_unset=True))
         await self.db.flush()
         result = await self.db.execute(
             select(Budget).options(joinedload(Budget.category)).where(Budget.id == budget.id)

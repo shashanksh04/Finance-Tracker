@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, FiniteFloat
 from typing import Optional, List
 from datetime import datetime
 
@@ -7,12 +7,12 @@ class MemoryCreate(BaseModel):
     value: str
     context: Optional[str] = None
     memory_type: str = "fact"
-    importance: float = 0.5
+    importance: FiniteFloat = 0.5
 
 class MemoryUpdate(BaseModel):
     value: Optional[str] = None
     context: Optional[str] = None
-    importance: Optional[float] = None
+    importance: Optional[FiniteFloat] = None
 
 class MemoryResponse(BaseModel):
     id: str

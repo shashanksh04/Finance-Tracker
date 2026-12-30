@@ -5,6 +5,7 @@ from app.models.category_rule import CategoryRule
 from app.models.category import Category
 from app.schemas.category_rule import CategoryRuleCreate, CategoryRuleUpdate
 from app.services.ownership import require_owned_category
+from app.services.updates import apply_changes
 from fastapi import HTTPException, status
 
 
@@ -38,8 +39,7 @@ class CategoryRuleService:
     async def update(self, user_id: str, rule_id: str, data: CategoryRuleUpdate) -> dict:
         rule = await self.get_by_id(user_id, rule_id)
         await require_owned_category(self.db, user_id, data.category_id, current=rule.category_id)
-        for field, value in data.model_dump(exclude_unset=True).items():
-            setattr(rule, field, value)
+        apply_changes(rule, data.model_dump(exclude_unset=True))
         await self.db.flush()
         return await self._enrich(rule)
 

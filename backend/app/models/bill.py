@@ -1,5 +1,5 @@
 import uuid
-from sqlalchemy import Column, String, Boolean, DateTime, Numeric, Text, Date, ForeignKey, Index
+from sqlalchemy import Column, String, Boolean, DateTime, Numeric, Text, Date, ForeignKey, Index, text
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from app.core.database import Base
@@ -18,13 +18,13 @@ class Bill(Base):
     due_date = Column(Date, nullable=False)
     file_path = Column(String, nullable=True)
     ocr_text = Column(Text, nullable=True)
-    is_paid = Column(Boolean, default=False)
+    is_paid = Column(Boolean, default=False, server_default=text("false"), nullable=False)
     paid_date = Column(Date, nullable=True)
     category_id = Column(String(36), ForeignKey("categories.id"), nullable=True)
     recurring_id = Column(String(36), ForeignKey("recurring_transactions.id"), nullable=True)
     notes = Column(Text, nullable=True)
     deleted_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, server_default=func.now())
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 
     user = relationship("User", back_populates="bills")

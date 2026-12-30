@@ -1,11 +1,11 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, FiniteFloat
 from typing import Optional
 from datetime import datetime, date
 
 class RecurringCreate(BaseModel):
     account_id: str
     category_id: Optional[str] = None
-    amount: float = Field(..., gt=0)
+    amount: FiniteFloat = Field(..., gt=0)
     type: str = Field(..., pattern="^(income|expense)$")
     description: str = ""
     merchant: Optional[str] = None
@@ -17,7 +17,7 @@ class RecurringCreate(BaseModel):
 class RecurringUpdate(BaseModel):
     account_id: Optional[str] = None
     category_id: Optional[str] = None
-    amount: Optional[float] = Field(default=None, gt=0)
+    amount: Optional[FiniteFloat] = Field(default=None, gt=0)
     description: Optional[str] = Field(default=None, max_length=500)
     merchant: Optional[str] = Field(default=None, max_length=120)
     frequency: Optional[str] = Field(default=None, pattern="^(daily|weekly|biweekly|monthly|quarterly|yearly)$")

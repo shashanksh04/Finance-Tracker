@@ -1,17 +1,17 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, FiniteFloat
 from typing import Optional
 from datetime import datetime, date
 
 class BillCreate(BaseModel):
     name: str
-    amount: float = Field(..., gt=0)
+    amount: FiniteFloat = Field(..., gt=0)
     due_date: date
     category_id: Optional[str] = None
     notes: Optional[str] = None
 
 class BillUpdate(BaseModel):
     name: Optional[str] = None
-    amount: Optional[float] = None
+    amount: Optional[FiniteFloat] = None
     due_date: Optional[date] = None
     is_paid: Optional[bool] = None
     paid_date: Optional[date] = None

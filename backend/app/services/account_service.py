@@ -5,6 +5,7 @@ from decimal import Decimal
 from app.models.account import Account
 from app.models.transaction import Transaction
 from app.schemas.account import AccountCreate, AccountUpdate
+from app.services.updates import apply_changes
 from fastapi import HTTPException, status
 
 
@@ -80,8 +81,7 @@ class AccountService:
                     detail="The balance changed since you opened this account. Check the new balance and try again.",
                 )
             account.balance = _to_cents(new_balance)
-        for field, value in changes.items():
-            setattr(account, field, value)
+        apply_changes(account, changes)
         await self.db.flush()
         await self.db.refresh(account)
         enriched = await self._enrich_batch([account])

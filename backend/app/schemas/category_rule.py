@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, FiniteFloat
 from typing import Optional
 from datetime import datetime
 
@@ -6,16 +6,16 @@ class CategoryRuleCreate(BaseModel):
     category_id: str
     contains_keyword: Optional[str] = None
     merchant_name: Optional[str] = None
-    min_amount: Optional[float] = None
-    max_amount: Optional[float] = None
+    min_amount: Optional[FiniteFloat] = None
+    max_amount: Optional[FiniteFloat] = None
     priority: int = 0
 
 class CategoryRuleUpdate(BaseModel):
     category_id: Optional[str] = None
     contains_keyword: Optional[str] = None
     merchant_name: Optional[str] = None
-    min_amount: Optional[float] = None
-    max_amount: Optional[float] = None
+    min_amount: Optional[FiniteFloat] = None
+    max_amount: Optional[FiniteFloat] = None
     priority: Optional[int] = None
     is_active: Optional[bool] = None
 

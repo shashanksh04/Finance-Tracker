@@ -7,6 +7,7 @@ from app.schemas.category import CategoryCreate, CategoryUpdate
 from fastapi import HTTPException, status
 from app.services.categorization_service import CategorizationService
 from app.services.ownership import require_owned_category
+from app.services.updates import apply_changes
 
 class CategoryService:
     def __init__(self, db: AsyncSession):
@@ -62,8 +63,7 @@ class CategoryService:
     async def update(self, user_id: str, category_id: str, data: CategoryUpdate) -> Category:
         cat = await self.get_by_id(user_id, category_id)
         await require_owned_category(self.db, user_id, data.parent_id, current=cat.parent_id)
-        for field, value in data.model_dump(exclude_unset=True).items():
-            setattr(cat, field, value)
+        apply_changes(cat, data.model_dump(exclude_unset=True))
         await self.db.flush()
         # Update embedding if name changed
         if "name" in data.model_dump(exclude_unset=True):

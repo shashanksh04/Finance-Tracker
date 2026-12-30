@@ -1,5 +1,5 @@
 import uuid
-from sqlalchemy import Column, String, Boolean, DateTime, Numeric, Text, ForeignKey, JSON, Index
+from sqlalchemy import Column, String, Boolean, DateTime, Numeric, Text, ForeignKey, JSON, Index, text
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from app.core.database import Base
@@ -24,16 +24,16 @@ class Transaction(Base):
     description = Column(Text, nullable=False)
     merchant = Column(String, nullable=True)
     date = Column(DateTime, nullable=False)
-    is_recurring = Column(Boolean, default=False)
+    is_recurring = Column(Boolean, default=False, server_default=text("false"), nullable=False)
     recurring_id = Column(String(36), ForeignKey("recurring_transactions.id"), nullable=True)
     bill_id = Column(String(36), ForeignKey("bills.id"), nullable=True)
     auto_rule_id = Column(String(36), ForeignKey("category_rules.id"), nullable=True)
     notes = Column(Text, nullable=True)
     tags = Column(JSON, nullable=True)
-    is_split = Column(Boolean, default=False)
+    is_split = Column(Boolean, default=False, server_default=text("false"), nullable=False)
     parent_split_id = Column(String(36), ForeignKey("transactions.id"), nullable=True)
     deleted_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, server_default=func.now())
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 
     account = relationship("Account", back_populates="transactions", foreign_keys=[account_id])

@@ -21,7 +21,7 @@ async def get_admin_stats(
     db: AsyncSession = Depends(get_db),
     _: User = Depends(require_admin),
 ):
-    total = await db.execute(select(sa_func.count(User.id)))
+    total = await db.execute(select(sa_func.count(User.id)).where(User.deleted_at.is_(None)))
     total_users = total.scalar() or 0
 
     from datetime import date, timedelta

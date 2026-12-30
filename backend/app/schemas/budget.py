@@ -1,10 +1,10 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, FiniteFloat
 from typing import Optional, List
 from datetime import datetime, date
 
 class BudgetCreate(BaseModel):
     category_id: Optional[str] = None
-    amount: float = Field(..., gt=0)
+    amount: FiniteFloat = Field(..., gt=0)
     period: str = Field(..., pattern="^(weekly|monthly|quarterly|yearly)$")
     start_date: date
     end_date: Optional[date] = None
@@ -12,7 +12,7 @@ class BudgetCreate(BaseModel):
 
 class BudgetUpdate(BaseModel):
     category_id: Optional[str] = None
-    amount: Optional[float] = Field(default=None, gt=0)
+    amount: Optional[FiniteFloat] = Field(default=None, gt=0)
     period: Optional[str] = Field(default=None, pattern="^(weekly|monthly|quarterly|yearly)$")
     start_date: Optional[date] = None
     end_date: Optional[date] = None

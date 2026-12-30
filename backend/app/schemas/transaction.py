@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, FiniteFloat
 from typing import Optional, List
 from datetime import datetime, date as Date
 
@@ -13,7 +13,7 @@ class TransactionCreate(BaseModel):
     account_id: str
     to_account_id: Optional[str] = None  # transfers only
     category_id: Optional[str] = None
-    amount: float = Field(..., gt=0)
+    amount: FiniteFloat = Field(..., gt=0)
     type: str = Field(..., pattern="^(income|expense|transfer)$")
     description: str = ""
     merchant: Optional[str] = None
@@ -31,7 +31,7 @@ class TransactionUpdate(BaseModel):
     account_id: Optional[str] = None
     to_account_id: Optional[str] = None
     category_id: Optional[str] = None
-    amount: Optional[float] = Field(default=None, gt=0)
+    amount: Optional[FiniteFloat] = Field(default=None, gt=0)
     type: Optional[str] = Field(default=None, pattern="^(income|expense|transfer)$")
     description: Optional[str] = Field(default=None, max_length=500)
     merchant: Optional[str] = Field(default=None, max_length=120)

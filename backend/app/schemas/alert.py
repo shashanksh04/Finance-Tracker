@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, FiniteFloat
 from typing import Optional, List
 from datetime import datetime
 
@@ -8,11 +8,11 @@ class AlertCreate(BaseModel):
     message: str
     severity: str = "info"
     category_id: Optional[str] = None
-    related_amount: Optional[float] = None
+    related_amount: Optional[FiniteFloat] = None
 
 class AlertPreferenceUpdate(BaseModel):
     enabled: bool
-    threshold: Optional[float] = None
+    threshold: Optional[FiniteFloat] = None
 
 class AlertPreferenceResponse(BaseModel):
     id: str

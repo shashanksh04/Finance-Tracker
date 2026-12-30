@@ -11,7 +11,9 @@ from types import SimpleNamespace
 import pytest
 import pytest_asyncio
 from fastapi import HTTPException
+from pydantic import ValidationError
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import app.models  # noqa: F401  (registers every table)
@@ -34,14 +36,15 @@ from app.models.memory import FinancialMemory
 from app.models.recurring import RecurringTransaction
 from app.models.transaction import Transaction
 from app.models.user import User
-from app.schemas.account import AccountUpdate
+from app.schemas.account import AccountCreate, AccountResponse, AccountUpdate
 from app.schemas.alert import AlertCreate
 from app.schemas.bill import BillCreate, BillUpdate
 from app.schemas.budget import BudgetCreate, BudgetUpdate
 from app.schemas.category import CategoryCreate, CategoryUpdate
 from app.schemas.category_rule import CategoryRuleCreate, CategoryRuleUpdate
-from app.schemas.goal import GoalCreate, GoalUpdate
+from app.schemas.goal import GoalCreate, GoalResponse, GoalUpdate
 from app.schemas.import_schema import ImportOptions
+from app.schemas.memory import MemoryUpdate
 from app.schemas.recurring import RecurringCreate, RecurringUpdate
 from app.schemas.transaction import TransactionCreate, TransactionFilterParams, TransactionUpdate
 from app.services.account_service import AccountService
@@ -55,8 +58,9 @@ from app.services.category_rule_service import CategoryRuleService
 from app.services.category_service import CategoryService
 from app.services.goal_service import GoalService
 from app.services.import_service import ImportService
+from app.services.memory_service import MemoryService
 from app.services.recurring_service import RecurringService
-from app.services.sync_service import SyncService
+from app.services.sync_service import SYNC_WRITABLE_FIELDS, SyncService
 from app.services.transaction_service import TransactionService
 
 TODAY = date.today()
@@ -886,3 +890,107 @@ class TestCopilotIgnoresDeletedRecords:
         monkeypatch.setattr("app.services.goal_spending_service.EmbeddingService.embed", embed)
         from app.services.goal_spending_service import detect_goal_spending_conflicts
         assert [(a["goal_name"], a["available_surplus"]) for a in await detect_goal_spending_conflicts(db, "me")] == [("Live goal", 20)]
+
+
+# table -> (model, a valid pushed record)
+SYNCED = {
+    "accounts": (Account, {"name": "Wallet", "type": "cash"}),
+    "categories": (Category, {"name": "Fun", "type": "expense"}),
+    "category_rules": (CategoryRule, {"category_id": "food", "contains_keyword": "cafe"}),
+    "transactions": (Transaction, {"account_id": "mine", "amount": 5, "type": "expense", "description": "Tea", "date": "2026-12-01"}),
+    "budgets": (Budget, {"category_id": "food", "amount": 100, "period": "monthly", "start_date": "2026-12-01"}),
+    "recurring_transactions": (RecurringTransaction, {
+        "account_id": "mine", "amount": 5, "type": "expense", "description": "Gym", "frequency": "monthly", "next_date": "2026-12-01"}),
+    "goals": (Goal, {"name": "Trip", "target_amount": 100}),
+    "alerts": (Alert, {"type": "custom", "title": "Hi", "message": "There", "severity": "info"}),
+    "bills": (Bill, {"name": "Power", "amount": 20, "due_date": "2026-12-01"}),
+    "financial_memories": (FinancialMemory, {"key": "k", "value": "v", "memory_type": "note"}),
+}
+
+
+@pytest.mark.asyncio
+class TestRecordsStayReadable:
+    @pytest.mark.parametrize("table", SYNCED)
+    async def test_sync_push_cannot_blank_a_required_field(self, db, table):
+        model, record = SYNCED[table]
+        service = SyncService(db)
+        await service.push_changes("me", {table: {"created": [{"id": "new", **record}]}})
+        required = [f for f in SYNC_WRITABLE_FIELDS[table] if not model.__table__.columns[f].nullable]
+        assert required
+        for field in required:
+            edit = {"id": "new", field: None, "updated_at": "2999-01-01T00:00:00"}
+            with pytest.raises(HTTPException) as exc:
+                await service.push_changes("me", {table: {"updated": [edit]}})
+            assert exc.value.status_code in (404, 422), (table, field)
+            if field not in record:  # has a default, which a new record gets
+                blank = {"id": f"blank_{field}", **record, field: None}
+                await service.push_changes("me", {table: {"created": [blank]}})
+                assert getattr(await db.get(model, blank["id"]), field) is not None
+        for field in record:
+            if field in required:
+                incomplete = {k: v for k, v in record.items() if k != field}
+                with pytest.raises(HTTPException) as exc:
+                    await service.push_changes("me", {table: {"created": [{"id": "short", **incomplete}]}})
+                assert exc.value.status_code == 422, (table, field)
+                with pytest.raises(HTTPException):
+                    await service.push_changes("me", {table: {"created": [{"id": "short", **record, field: None}]}})
+
+    @pytest.mark.parametrize("table,bad", [
+        ("goals", {"current_amount": "NaN"}), ("goals", {"current_amount": True}), ("goals", {"name": 5}),
+        ("budgets", {"amount": "Infinity"}), ("budgets", {"is_active": "yes"}), ("budgets", {"period": "hourly"}),
+        ("categories", {"sort_order": "first"}), ("categories", {"type": "other"}),
+        ("recurring_transactions", {"interval_value": 0}), ("recurring_transactions", {"frequency": "never"}),
+        ("transactions", {"tags": {"a": 1}}), ("financial_memories", {"importance": "high"}),
+    ])
+    async def test_sync_push_rejects_unusable_values(self, db, table, bad):
+        with pytest.raises(HTTPException) as exc:
+            await SyncService(db).push_changes("me", {table: {"created": [{"id": "new", **SYNCED[table][1], **bad}]}})
+        assert exc.value.status_code == 422
+
+    async def test_sync_push_still_accepts_sqlite_booleans_and_empty_optionals(self, db):
+        record = {"id": "new", **SYNCED["budgets"][1], "is_active": 0, "end_date": None, "category_id": None}
+        await SyncService(db).push_changes("me", {"budgets": {"created": [record]}})
+        assert (await db.get(Budget, "new")).is_active is False
+
+    async def test_null_in_an_edit_keeps_required_fields(self, db):
+        goal = Goal(user_id="me", name="Trip", target_amount=100, current_amount=40, deadline=TODAY)
+        rule = CategoryRule(user_id="me", category_id="food", priority=3)
+        bill = Bill(user_id="me", name="Power", amount=20, due_date=TODAY, notes="x")
+        memory = FinancialMemory(user_id="me", key="k", value="v", memory_type="note", importance=0.7)
+        item = RecurringTransaction(user_id="me", **_recurring())
+        db.add_all([goal, rule, bill, memory, item])
+        await db.flush()
+        out = await GoalService(db).update("me", goal.id, GoalUpdate(current_amount=None, status=None, name=None, deadline=None))
+        GoalResponse.model_validate(out)
+        assert (goal.current_amount, goal.status, goal.name, goal.deadline) == (40, "active", "Trip", None)
+        await CategoryRuleService(db).update("me", rule.id, CategoryRuleUpdate(priority=None, is_active=None, category_id=None))
+        assert (rule.priority, rule.is_active, rule.category_id) == (3, True, "food")
+        await BillService(db).update("me", bill.id, BillUpdate(is_paid=None, amount=None, notes=None))
+        assert (bill.is_paid, bill.amount, bill.notes) == (False, 20, None)
+        await MemoryService(db).update("me", memory.id, MemoryUpdate(importance=None, value=None))
+        assert (memory.importance, memory.value) == (0.7, "v")
+        await RecurringService(db).update("me", item.id, RecurringUpdate(account_id=None, interval_value=None, is_active=None))
+        assert (item.account_id, item.interval_value, item.is_active) == ("mine", 1, True)
+        await CategoryService(db).update("me", "food", CategoryUpdate(name=None, sort_order=None))
+        assert (await db.get(Category, "food")).name == "Food"
+        out = await AccountService(db).update("me", "mine", AccountUpdate(name=None, currency=None, is_archived=None))
+        AccountResponse.model_validate(out, from_attributes=True)
+        assert (out.name, out.currency, out.is_archived) == ("Checking", "USD", False)
+
+    async def test_database_refuses_what_the_api_cannot_return(self, db):
+        goal = Goal(user_id="me", name="Trip", target_amount=100)
+        db.add(goal)
+        await db.flush()
+        goal.current_amount = None
+        with pytest.raises(IntegrityError):
+            await db.flush()
+        await db.rollback()
+
+    @pytest.mark.parametrize("build", [
+        lambda v: AccountCreate(name="A", type="cash", balance=v), lambda v: GoalUpdate(current_amount=v),
+        lambda v: BillUpdate(amount=v), lambda v: CategoryRuleUpdate(min_amount=v),
+    ])
+    async def test_not_a_number_is_refused(self, build):
+        for value in (float("nan"), float("inf")):
+            with pytest.raises(ValidationError):
+                build(value)

@@ -8,6 +8,7 @@ from app.models.account import Account
 from app.models.category import Category
 from app.schemas.recurring import RecurringCreate, RecurringUpdate
 from app.services.ownership import require_owned_account, require_owned_category
+from app.services.updates import apply_changes
 from fastapi import HTTPException, status
 import logging
 
@@ -62,11 +63,10 @@ class RecurringService:
         if not item:
             raise HTTPException(status_code=404, detail="Recurring transaction not found")
         changes = data.model_dump(exclude_unset=True)
-        if "account_id" in changes and changes["account_id"] != item.account_id:
+        if changes.get("account_id") and changes["account_id"] != item.account_id:
             await require_owned_account(self.db, user_id, changes["account_id"])
         await require_owned_category(self.db, user_id, data.category_id, current=item.category_id)
-        for field, value in changes.items():
-            setattr(item, field, value)
+        apply_changes(item, changes)
         await self.db.flush()
         await self.db.refresh(item)
         return await self._enrich(item)

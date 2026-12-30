@@ -3,6 +3,7 @@ from sqlalchemy import select, func, delete as sa_delete
 from datetime import datetime, timezone, timedelta
 from app.models.memory import FinancialMemory
 from app.schemas.memory import MemoryCreate, MemoryUpdate
+from app.services.updates import apply_changes
 from fastapi import HTTPException
 
 
@@ -49,8 +50,7 @@ class MemoryService:
         memory = result.scalar_one_or_none()
         if not memory:
             raise HTTPException(status_code=404, detail="Memory not found")
-        for field, value in data.model_dump(exclude_unset=True).items():
-            setattr(memory, field, value)
+        apply_changes(memory, data.model_dump(exclude_unset=True))
         await self.db.flush()
         await self.db.refresh(memory)
         return memory

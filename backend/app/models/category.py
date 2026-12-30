@@ -1,5 +1,5 @@
 import uuid
-from sqlalchemy import Column, String, Integer, DateTime, ForeignKey
+from sqlalchemy import Column, String, Integer, DateTime, ForeignKey, text
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from app.core.database import Base
@@ -15,9 +15,9 @@ class Category(Base):
     color = Column(String, nullable=True)
     type = Column(String, nullable=False)
     parent_id = Column(String(36), ForeignKey("categories.id"), nullable=True)
-    sort_order = Column(Integer, default=0)
+    sort_order = Column(Integer, default=0, server_default=text("0"), nullable=False)
     deleted_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, server_default=func.now())
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 
     user = relationship("User", back_populates="categories")

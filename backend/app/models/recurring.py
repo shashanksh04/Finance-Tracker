@@ -1,6 +1,6 @@
 import uuid
 from datetime import date
-from sqlalchemy import Column, String, Boolean, DateTime, Numeric, Integer, Text, Date, ForeignKey, Index
+from sqlalchemy import Column, String, Boolean, DateTime, Numeric, Integer, Text, Date, ForeignKey, Index, text
 from sqlalchemy.orm import relationship, validates
 from sqlalchemy.sql import func
 from app.core.database import Base
@@ -21,15 +21,15 @@ class RecurringTransaction(Base):
     description = Column(Text, nullable=False)
     merchant = Column(String, nullable=True)
     frequency = Column(String, nullable=False)
-    interval_value = Column(Integer, default=1)
+    interval_value = Column(Integer, default=1, server_default=text("1"), nullable=False)
     next_date = Column(Date, nullable=False)
     # Day of month the schedule is meant for, so the 31st survives a short
     # month. NULL (rows older than this column) means next_date's own day.
     anchor_day = Column(Integer, nullable=True)
     end_date = Column(Date, nullable=True)
-    is_active = Column(Boolean, default=True)
+    is_active = Column(Boolean, default=True, server_default=text("true"), nullable=False)
     deleted_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, server_default=func.now())
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 
     user = relationship("User", back_populates="recurring_transactions")

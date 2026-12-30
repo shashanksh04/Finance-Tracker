@@ -9,6 +9,7 @@ from fastapi import HTTPException, status, UploadFile
 import os
 from app.core.config import settings
 from app.services.ocr_service import OCRService
+from app.services.updates import apply_changes
 
 
 class BillService:
@@ -48,8 +49,7 @@ class BillService:
         if not bill:
             raise HTTPException(status_code=404, detail="Bill not found")
         await require_owned_category(self.db, user_id, data.category_id, current=bill.category_id)
-        for field, value in data.model_dump(exclude_unset=True).items():
-            setattr(bill, field, value)
+        apply_changes(bill, data.model_dump(exclude_unset=True))
         await self.db.flush()
         await self.db.refresh(bill)
         return await self._enrich(bill)

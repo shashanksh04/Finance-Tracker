@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import Date, DateTime, func, or_, select, update
+from sqlalchemy import Boolean, Date, DateTime, Float, Integer, Numeric, String, func, or_, select, update
 from fastapi import HTTPException
 from app.models.account import Account
 from app.models.category import Category
@@ -75,6 +75,14 @@ REFERENCES = {
     "parent_split_id": (Transaction, "Parent transaction"),
 }
 
+# Text columns where any other value breaks the calculations that use them.
+ALLOWED_VALUES = {
+    ("categories", "type"): ("income", "expense"),
+    ("budgets", "period"): ("weekly", "monthly", "quarterly", "yearly"),
+    ("recurring_transactions", "type"): ("income", "expense"),
+    ("recurring_transactions", "frequency"): ("daily", "weekly", "biweekly", "monthly", "quarterly", "yearly"),
+}
+
 PROTECTED_FIELDS = {"user_id", "created_at", "updated_at", "deleted_at", "embedding_vector", "balance"}
 
 def _model_to_dict(obj: Any) -> dict:
@@ -103,15 +111,56 @@ def _parse_timestamp(ts: Optional[str]) -> datetime:
         return EPOCH
 
 
-def _writable_values(model: Any, record: dict, writable: set[str]) -> dict:
-    """The client-writable part of a pushed record, with dates parsed.
+def _check_value(table: str, name: str, column_type: Any, value: Any) -> None:
+    """Reject a value the record could be saved with but not read back or used."""
+    def invalid(expected: str) -> HTTPException:
+        return HTTPException(status_code=422, detail=f"{table}.{name} must be {expected}")
+
+    if (table, name) in ALLOWED_VALUES and value not in ALLOWED_VALUES[table, name]:
+        raise invalid("one of " + ", ".join(ALLOWED_VALUES[table, name]))
+    if name == "interval_value" and not (type(value) is int and 1 <= value <= 365):
+        raise invalid("a whole number from 1 to 365")
+    if name == "tags" and not (isinstance(value, list) and all(isinstance(tag, str) for tag in value)):
+        raise invalid("a list of text")
+    if isinstance(column_type, Boolean):
+        if value not in (True, False):  # also 1 and 0, which SQLite clients send
+            raise invalid("true or false")
+    elif isinstance(column_type, Integer):
+        if type(value) is not int:
+            raise invalid("a whole number")
+    elif isinstance(column_type, (Numeric, Float)):
+        try:
+            finite = not isinstance(value, bool) and Decimal(str(value)).is_finite()
+        except InvalidOperation:
+            finite = False
+        if not finite:
+            raise invalid("a number")
+    elif isinstance(column_type, String) and not isinstance(value, str):
+        raise invalid("text")
+
+
+def _writable_values(model: Any, record: dict, writable: set[str], creating: bool) -> dict:
+    """The client-writable part of a pushed record, checked and with dates parsed.
 
     JSON carries dates as strings, which Postgres refuses for date columns.
     """
+    columns = model.__table__.columns
+    table = model.__tablename__
     values = {k: v for k, v in record.items() if k in writable}
+    for name in writable:
+        column = columns[name]
+        if column.nullable or values.get(name) is not None or (name not in values and not creating):
+            continue
+        if creating and column.default is not None:
+            values.pop(name, None)  # a new record gets the default
+            continue
+        raise HTTPException(status_code=422, detail=f"{table}.{name} is required")
     for name, value in values.items():
-        column_type = model.__table__.columns[name].type
-        if value is None or not isinstance(column_type, (Date, DateTime)):
+        column_type = columns[name].type
+        if value is None:
+            continue
+        if not isinstance(column_type, (Date, DateTime)):
+            _check_value(table, name, column_type, value)
             continue
         try:
             parsed = datetime.fromisoformat(value.replace("Z", "+00:00")).replace(tzinfo=None)
@@ -255,7 +304,7 @@ class SyncService:
                 if existing.scalar_one_or_none():
                     continue
                 await self._require_own_references(user_id, model, record_data)
-                filtered = _writable_values(model, record_data, writable)
+                filtered = _writable_values(model, record_data, writable, creating=True)
                 if model is Transaction:
                     _check_transaction(filtered)
                 filtered["id"] = rid
@@ -280,7 +329,7 @@ class SyncService:
                 obj = existing.scalar_one_or_none()
                 if not obj:
                     await self._require_own_references(user_id, model, record_data)
-                    filtered = _writable_values(model, record_data, writable)
+                    filtered = _writable_values(model, record_data, writable, creating=True)
                     if model is Transaction:
                         _check_transaction(filtered)
                     filtered["id"] = rid
@@ -297,7 +346,7 @@ class SyncService:
                     server_updated = obj.updated_at
                     if server_updated and client_dt > server_updated:
                         await self._require_own_references(user_id, model, record_data)
-                        values = _writable_values(model, record_data, writable)
+                        values = _writable_values(model, record_data, writable, creating=False)
                         if model is Transaction:
                             _check_transaction(values, obj)
                             _count_effects(balance_changes, obj, sign=-1)
