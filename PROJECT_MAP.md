@@ -258,6 +258,7 @@ Health: `GET /api/health` + `GET /health 200` + docker healthchecks.
 | `backend/app/schemas/analysis.py` | `CashflowProjectionResponse`, `CashflowBucket`, `CashflowLowestPoint` — 14 fields, fully declared (unlike the 25 untyped operations). A contract test pins the service output to the schema, because a required field the service omits 500s at runtime while every other test still passes |
 | `backend/app/api/routes/analysis.py` | `GET /api/analysis/cashflow` (`days` 7–365 default 90, `account_id` optional) |
 | `backend/app/services/recurring_service.py` | `calculate_next_date()` promoted from private `_calculate_next_date` so the projection and the hourly Celery job share one date-roll implementation |
+| `ios/Finance.xcodeproj` → `ios/Finance/*.swift` | Native iPhone app (SwiftUI, iOS 17+). `API.swift` signs requests and renews the sign-in once at a time; `FinanceApp.swift` holds `AppModel`, shared by all screens |
 | `backend/alembic/versions/c5e6f7a8b9d0_add_recurring_amount_due.py` | `recurring_transactions.pays_amount_due` |
 | `backend/alembic/versions/b4d5e6f7a8c9_add_recurring_transfers.py` | `recurring_transactions.to_account_id` |
 | `backend/alembic/versions/a3c4d5e6f7b8_add_recurring_splits.py` | `recurring_transactions.splits` |

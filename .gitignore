@@ -28,3 +28,6 @@ frontend/tsconfig.tsbuildinfo
 
 # Backups (backup.sh)
 backups/
+
+# Xcode
+xcuserdata/

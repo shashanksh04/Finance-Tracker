@@ -19,6 +19,8 @@ were never given release notes at the time; they are recorded here for the first
 
 ### Added
 
+- **Native iPhone app** — a SwiftUI app in `ios/` for transactions, splits, transfers, accounts, card
+  statements and recurring payments. It uses the existing API. See [ios/README.md](ios/README.md).
 - **Nightly backups** — a `backup` service saves the database and uploaded files, keeping the newest 14
   in `./backups`. `backup.sh restore` puts one back. See `docs/OPERATIONS.md`.
 - **Transfers** — move money between two of your accounts from the transaction form, or with
