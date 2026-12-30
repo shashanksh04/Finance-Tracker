@@ -17,7 +17,7 @@ async def detect_goal_spending_conflicts(db: AsyncSession, user_id: str, currenc
     last_3_start = (month_start - timedelta(days=90)).replace(day=1)
 
     goal_r = await db.execute(
-        select(Goal).where(Goal.user_id == user_id, Goal.status == "active")
+        select(Goal).where(Goal.user_id == user_id, Goal.deleted_at.is_(None), Goal.status == "active")
     )
     goals = goal_r.scalars().all()
     if not goals:
@@ -25,21 +25,21 @@ async def detect_goal_spending_conflicts(db: AsyncSession, user_id: str, currenc
 
     income_r = await db.execute(
         select(func.coalesce(func.sum(Transaction.amount), 0))
-        .where(Transaction.user_id == user_id, Transaction.date >= month_start,
+        .where(Transaction.user_id == user_id, Transaction.deleted_at.is_(None), Transaction.date >= month_start,
                Transaction.date < month_end, Transaction.type == "income")
     )
     monthly_income = float(income_r.scalar() or 0)
 
     expense_r = await db.execute(
         select(func.coalesce(func.sum(Transaction.amount), 0))
-        .where(Transaction.user_id == user_id, Transaction.date >= month_start,
+        .where(Transaction.user_id == user_id, Transaction.deleted_at.is_(None), Transaction.date >= month_start,
                Transaction.date < month_end, Transaction.type == "expense")
     )
     monthly_expense = float(expense_r.scalar() or 0)
 
     monthly_subq = (
         select(func.sum(Transaction.amount).label("total"))
-        .where(Transaction.user_id == user_id, Transaction.date >= last_3_start,
+        .where(Transaction.user_id == user_id, Transaction.deleted_at.is_(None), Transaction.date >= last_3_start,
                Transaction.date < month_end, Transaction.type == "expense")
         .group_by(func.date_trunc("month", Transaction.date))
         .subquery()

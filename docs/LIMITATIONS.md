@@ -64,10 +64,6 @@ transaction, recurring, goal, alert, memory, and auth schemas.
 
 **Severity: medium.**
 
-- **Copilot tools ignore soft delete.** The 8 finance tools in
-  `backend/app/copilot/tools/finance_tools.py` query without `deleted_at IS NULL`, so the
-  copilot can report soft-deleted transactions and bills as if they were live. The REST layer
-  filters correctly; only the copilot is affected.
 - **`GET /api/admin/stats` counts soft-deleted users**, because the count query does not filter
   `deleted_at`.
 

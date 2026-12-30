@@ -45,6 +45,7 @@ class RAGEngine:
                        1 - (embedding_vector <=> :query_vec::vector) AS similarity
                 FROM financial_memories
                 WHERE user_id = :user_id
+                  AND deleted_at IS NULL
                   AND embedding_vector IS NOT NULL
                   AND 1 - (embedding_vector <=> :query_vec::vector) >= :min_score
                 ORDER BY similarity DESC
@@ -80,6 +81,7 @@ class RAGEngine:
         result = await self.db.execute(
             select(FinancialMemory).where(
                 FinancialMemory.user_id == user_id,
+                FinancialMemory.deleted_at.is_(None),
                 FinancialMemory.embedding.isnot(None),
             )
         )
@@ -116,6 +118,7 @@ class RAGEngine:
         keyword_result = await self.db.execute(
             select(FinancialMemory).where(
                 FinancialMemory.user_id == user_id,
+                FinancialMemory.deleted_at.is_(None),
                 or_(
                     FinancialMemory.value.ilike(f"%{query}%"),
                     FinancialMemory.context.ilike(f"%{query}%"),

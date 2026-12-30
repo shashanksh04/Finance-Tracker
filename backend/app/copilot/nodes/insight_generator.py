@@ -13,7 +13,7 @@ from app.core.currency import get_currency_symbol
 async def run_insights(db: AsyncSession, user_id: str, user, messages: list):
     try:
         r = await db.execute(
-            select(sa_func.count(Transaction.id)).where(Transaction.user_id == user_id)
+            select(sa_func.count(Transaction.id)).where(Transaction.user_id == user_id, Transaction.deleted_at.is_(None))
         )
         if not r.scalar():
             return
@@ -23,11 +23,11 @@ async def run_insights(db: AsyncSession, user_id: str, user, messages: list):
 
         income_r = await db.execute(
             select(sa_func.coalesce(sa_func.sum(Transaction.amount), 0))
-            .where(Transaction.user_id == user_id, Transaction.date >= month_start, Transaction.type == "income")
+            .where(Transaction.user_id == user_id, Transaction.deleted_at.is_(None), Transaction.date >= month_start, Transaction.type == "income")
         )
         expense_r = await db.execute(
             select(sa_func.coalesce(sa_func.sum(Transaction.amount), 0))
-            .where(Transaction.user_id == user_id, Transaction.date >= month_start, Transaction.type == "expense")
+            .where(Transaction.user_id == user_id, Transaction.deleted_at.is_(None), Transaction.date >= month_start, Transaction.type == "expense")
         )
         income = float(income_r.scalar() or 0)
         expense = float(expense_r.scalar() or 0)
@@ -35,7 +35,7 @@ async def run_insights(db: AsyncSession, user_id: str, user, messages: list):
         sym = get_currency_symbol(user)
 
         goal_r = await db.execute(
-            select(Goal).where(Goal.user_id == user_id, Goal.status == "active")
+            select(Goal).where(Goal.user_id == user_id, Goal.deleted_at.is_(None), Goal.status == "active")
         )
         goals = goal_r.scalars().all()
         goal_lines = []

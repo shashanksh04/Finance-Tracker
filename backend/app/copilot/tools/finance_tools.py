@@ -20,6 +20,22 @@ def _currency_symbol(user) -> str:
     return get_currency_symbol(user)
 
 
+async def _find_by_name(db: AsyncSession, model, user_id: str, name: str):
+    """The user's live category or account that best matches part of a name.
+
+    Several can match ("food" in "Food" and "Seafood"). The shortest wins, which
+    is always the exact name when there is one.
+    """
+    result = await db.execute(
+        select(model).where(
+            model.user_id == user_id,
+            model.deleted_at.is_(None),
+            func.lower(model.name).like(f"%{_escape_like(name.lower())}%", escape="\\"),
+        ).order_by(func.length(model.name), model.name).limit(1)
+    )
+    return result.scalar_one_or_none()
+
+
 async def get_spending_by_category(
     db: AsyncSession,
     user_id: str,
@@ -47,19 +63,13 @@ async def get_spending_by_category(
 
     where = [
         Transaction.user_id == user_id,
+        Transaction.deleted_at.is_(None),
         Transaction.date >= start,
         Transaction.date < end,
         Transaction.type == type,
     ]
     if category_name:
-        esc = _escape_like(category_name.lower())
-        cat_result = await db.execute(
-            select(Category).where(
-                Category.user_id == user_id,
-                func.lower(Category.name).ilike(f"%{esc}%", escape="\\"),
-            )
-        )
-        cat = cat_result.scalar_one_or_none()
+        cat = await _find_by_name(db, Category, user_id, category_name)
         if cat:
             where.append(Transaction.category_id == cat.id)
         else:
@@ -142,16 +152,9 @@ async def get_recent_transactions(
     category: Optional[str] = None,
     merchant: Optional[str] = None,
 ) -> dict:
-    where = [Transaction.user_id == user_id]
+    where = [Transaction.user_id == user_id, Transaction.deleted_at.is_(None)]
     if category:
-        esc = _escape_like(category.lower())
-        cat_result = await db.execute(
-            select(Category).where(
-                Category.user_id == user_id,
-                func.lower(Category.name).ilike(f"%{esc}%", escape="\\"),
-            )
-        )
-        cat = cat_result.scalar_one_or_none()
+        cat = await _find_by_name(db, Category, user_id, category)
         if cat:
             where.append(Transaction.category_id == cat.id)
     if merchant:
@@ -190,6 +193,7 @@ async def get_upcoming_bills(
     result = await db.execute(
         select(Bill).where(
             Bill.user_id == user_id,
+            Bill.deleted_at.is_(None),
             Bill.is_paid == False,
             Bill.due_date >= today,
             Bill.due_date <= cutoff,
@@ -269,7 +273,7 @@ async def get_goal_progress(
     status: str = "active",
 ) -> dict:
     result = await db.execute(
-        select(Goal).where(Goal.user_id == user_id, Goal.status == status)
+        select(Goal).where(Goal.user_id == user_id, Goal.deleted_at.is_(None), Goal.status == status)
     )
     goals = result.scalars().all()
     sym = _currency_symbol(user)
@@ -304,17 +308,17 @@ async def get_goal_spending_impact(
     month_end = (month_start + timedelta(days=32)).replace(day=1)
 
     result = await db.execute(
-        select(Goal).where(Goal.user_id == user_id)
+        select(Goal).where(Goal.user_id == user_id, Goal.deleted_at.is_(None))
     )
     goals = result.scalars().all()
 
     expense_r = await db.execute(
         select(func.coalesce(func.sum(Transaction.amount), 0))
-        .where(Transaction.user_id == user_id, Transaction.date >= month_start, Transaction.date < month_end, Transaction.type == "expense")
+        .where(Transaction.user_id == user_id, Transaction.deleted_at.is_(None), Transaction.date >= month_start, Transaction.date < month_end, Transaction.type == "expense")
     )
     income_r = await db.execute(
         select(func.coalesce(func.sum(Transaction.amount), 0))
-        .where(Transaction.user_id == user_id, Transaction.date >= month_start, Transaction.date < month_end, Transaction.type == "income")
+        .where(Transaction.user_id == user_id, Transaction.deleted_at.is_(None), Transaction.date >= month_start, Transaction.date < month_end, Transaction.type == "income")
     )
     monthly_expense = float(expense_r.scalar() or 0)
     monthly_income = float(income_r.scalar() or 0)
@@ -369,6 +373,7 @@ async def get_accounts(
         select(Account).where(
             Account.user_id == user_id,
             Account.is_archived == False,
+            Account.deleted_at.is_(None),
         ).order_by(Account.name)
     )
     accounts = result.scalars().all()
@@ -417,20 +422,14 @@ async def get_income_summary(
 
     where = [
         Transaction.user_id == user_id,
+        Transaction.deleted_at.is_(None),
         Transaction.date >= start,
         Transaction.date < end,
         Transaction.type == "income",
     ]
 
     if account_name:
-        esc_a = _escape_like(account_name.lower())
-        acct_result = await db.execute(
-            select(Account).where(
-                Account.user_id == user_id,
-                func.lower(Account.name).ilike(f"%{esc_a}%", escape="\\"),
-            )
-        )
-        acct = acct_result.scalar_one_or_none()
+        acct = await _find_by_name(db, Account, user_id, account_name)
         if acct:
             where.append(Transaction.account_id == acct.id)
         else:

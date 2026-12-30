@@ -19,6 +19,9 @@ were never given release notes at the time; they are recorded here for the first
 
 ### Fixed
 
+- **Copilot** — answers, summaries, suggestions and memory search no longer include deleted
+  transactions, bills, goals, budgets, accounts or memories. Asking about a category or account no
+  longer fails when several names match.
 - **Default dates** — forms, and the date a bill is marked paid, use your local day rather than the
   UTC one. A bill due today is "Due soon" instead of "Overdue".
 - **New account currency** — the form starts with your own currency instead of USD.

@@ -16,13 +16,20 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import app.models  # noqa: F401  (registers every table)
 from app.copilot.tools.action_tools import make_action_tools
+from app.copilot.copilot_service import CopilotService
+from app.copilot.nodes.context_builder import make_context_builder
+from app.copilot.nodes.insight_generator import run_insights
+from app.copilot.rag_engine import RAGEngine
+from app.copilot.tools import finance_tools
 from app.copilot.tools.finance_tools import get_budget_health
 from app.core.database import Base
 from app.models.account import Account
 from app.models.alert import Alert
+from app.models.bill import Bill
 from app.models.budget import Budget
 from app.models.category import Category
 from app.models.category_rule import CategoryRule
+from app.models.goal import Goal
 from app.models.memory import FinancialMemory
 from app.models.recurring import RecurringTransaction
 from app.models.transaction import Transaction
@@ -777,3 +784,105 @@ class TestTransfers:
         assert "from 'Checking' to 'visa'" in actions[0]["summary"]
         await TransactionService(db).create("me", TransactionCreate(**actions[0]["payload"]))
         assert await _balances(db) == (975, 500, -275)
+
+
+GONE = datetime(2026, 1, 1)
+
+
+@pytest_asyncio.fixture
+async def deleted_records(db):
+    """One live and one deleted record of each kind; every deleted one is named Ghost."""
+    db.add_all([
+        Account(id="ghost_acct", user_id="me", name="Ghost account", type="cash", balance=9999, deleted_at=GONE),
+        Category(id="ghost_cat", user_id="me", name="Ghost food", type="expense", deleted_at=GONE),
+        FinancialMemory(user_id="me", key="note", value="Likes tea", memory_type="note", importance=0.5, embedding=[1.0, 0.0]),
+        FinancialMemory(user_id="me", key="note", value="Ghost likes tea", memory_type="note", importance=0.9, embedding=[1.0, 0.0], deleted_at=GONE),
+    ])
+    for name, gone in (("Live", None), ("Ghost", GONE)):
+        db.add_all([
+            Bill(user_id="me", name=f"{name} bill", amount=20, due_date=TODAY, is_paid=False, deleted_at=gone),
+            Goal(user_id="me", name=f"{name} goal", target_amount=1000, current_amount=10, status="active",
+                 deadline=TODAY + timedelta(days=90), deleted_at=gone),
+        ])
+        await _budget(db, amount=100 if gone is None else 7777, deleted_at=gone)
+        scale = 1 if gone is None else 100
+        await _expense(db, 30 * scale, description=f"{name} lunch", merchant="Cafe", deleted_at=gone)
+        await _expense(db, 50 * scale, type="income", category_id=None, description=f"{name} pay", deleted_at=gone)
+    await db.flush()
+
+
+@pytest.mark.asyncio
+class TestCopilotIgnoresDeletedRecords:
+    async def test_lookup_tools(self, db, deleted_records):
+        t, me = finance_tools, ("me", None)
+        spending = await t.get_spending_by_category(db, *me)
+        assert (spending["total"], spending["items"][0]["count"]) == (30, 1)
+        assert (await t.get_income_summary(db, *me))["total_income"] == 50
+        recent = await t.get_recent_transactions(db, *me, merchant="cafe")
+        assert [i["description"] for i in recent["transactions"]] == ["Live lunch"]
+        assert (await t.get_recent_transactions(db, *me))["count"] == 2
+        bills = await t.get_upcoming_bills(db, *me)
+        assert (bills["count"], bills["total_due"]) == (1, 20)
+        assert [g["name"] for g in (await t.get_goal_progress(db, *me))["goals"]] == ["Live goal"]
+        impact = await t.get_goal_spending_impact(db, *me)
+        assert (impact["count"], impact["monthly_income"], impact["monthly_expenses"]) == (1, 50, 30)
+        assert {a["name"] for a in (await t.get_accounts(db, *me))["accounts"]} == {"Checking", "Savings"}
+        assert "error" in await t.get_spending_by_category(db, *me, category_name="ghost")
+        assert "error" in await t.get_income_summary(db, *me, account_name="ghost")
+
+    async def test_ambiguous_names_pick_the_closest(self, db, deleted_records):
+        db.add_all([
+            Category(id="sea", user_id="me", name="Seafood", type="expense"),
+            Account(id="joint", user_id="me", name="Joint checking", type="checking", balance=0),
+        ])
+        await db.flush()
+        assert (await finance_tools.get_spending_by_category(db, "me", None, category_name="food"))["total"] == 30
+        assert (await finance_tools.get_income_summary(db, "me", None, account_name="checking"))["total_income"] == 50
+
+    async def test_summary_sent_with_every_message(self, db, deleted_records):
+        build = make_context_builder(db, None)
+        text = (await build({"user_id": "me", "message": "tea"}))["financial_context"]
+        assert "Ghost" not in text and "7777" not in text and "9999" not in text
+        for expected in ("income $50.00, expenses $30.00", "Food: 30.00", "limit 100.00", "Live goal", "Live bill", "Likes tea"):
+            assert expected in text
+
+    async def test_memory_search(self, db, deleted_records):
+        engine = RAGEngine(db)
+        assert [m["value"] for m in await engine._in_memory_search([1.0, 0.0], "me", 5, 0.1)] == ["Likes tea"]
+
+    async def test_deleted_items_cannot_be_acted_on(self, db, deleted_records):
+        actions = []
+        tools = {t.name: t for t in make_action_tools(db, "me", None, actions)}
+        ghost = (await db.execute(select(Transaction.id).where(Transaction.description == "Ghost lunch"))).scalar_one()
+        for args in ({"search": "ghost"}, {"id": ghost}):
+            assert "no matching" in await tools["delete_transaction"].ainvoke(args)
+            assert "no matching" in await tools["update_transaction"].ainvoke({**args, "amount": 5})
+        assert "no matching" in await tools["mark_bill_paid"].ainvoke({"name": "ghost"})
+        assert actions == []
+        await tools["delete_transaction"].ainvoke({"search": "lunch"})
+        assert "Live lunch" in actions[0]["summary"]
+
+    async def test_figures_sent_to_the_model(self, db, deleted_records, monkeypatch):
+        sent = []
+
+        async def capture(self, url, json=None, **kwargs):
+            sent.append(json["messages"][-1]["content"])
+            raise RuntimeError("no model in tests")
+
+        monkeypatch.setattr("httpx.AsyncClient.post", capture)
+        await run_insights(db, "me", None, [])
+        request = SimpleNamespace(amount=10, scenario="Bike", category=None, timeframe="now")
+        await CopilotService(db, SimpleNamespace(settings={})).simulate_decision("me", request)
+        assert "income $50.00, expenses $30.00" in sent[0] and "Ghost" not in sent[0]
+        assert "expenses: $30.00" in sent[1]
+
+    async def test_goal_conflict_warnings(self, db, deleted_records, monkeypatch):
+        if db.bind.dialect.name == "sqlite":
+            pytest.skip("uses date_trunc, which only Postgres has")
+
+        async def embed(text):
+            return None
+
+        monkeypatch.setattr("app.services.goal_spending_service.EmbeddingService.embed", embed)
+        from app.services.goal_spending_service import detect_goal_spending_conflicts
+        assert [(a["goal_name"], a["available_surplus"]) for a in await detect_goal_spending_conflicts(db, "me")] == [("Live goal", 20)]

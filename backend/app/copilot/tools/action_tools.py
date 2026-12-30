@@ -122,13 +122,14 @@ async def _default_account(db: AsyncSession, user_id: str) -> Optional[Account]:
 async def _find_transactions(db: AsyncSession, user_id: str, id: Optional[str] = None, search: Optional[str] = None):
     if id:
         result = await db.execute(
-            select(Transaction).where(Transaction.user_id == user_id, Transaction.id == id).limit(1)
+            select(Transaction).where(Transaction.user_id == user_id, Transaction.deleted_at.is_(None), Transaction.id == id).limit(1)
         )
         return result.scalars().all()
     if search:
         result = await db.execute(
             select(Transaction).where(
                 Transaction.user_id == user_id,
+                Transaction.deleted_at.is_(None),
                 func.lower(func.coalesce(Transaction.description, "")).contains(search.lower()),
             ).order_by(Transaction.date.desc()).limit(MAX_MATCHES)
         )
@@ -138,12 +139,13 @@ async def _find_transactions(db: AsyncSession, user_id: str, id: Optional[str] =
 
 async def _find_bill(db: AsyncSession, user_id: str, id: Optional[str] = None, name: Optional[str] = None) -> Optional[Bill]:
     if id:
-        result = await db.execute(select(Bill).where(Bill.user_id == user_id, Bill.id == id).limit(1))
+        result = await db.execute(select(Bill).where(Bill.user_id == user_id, Bill.deleted_at.is_(None), Bill.id == id).limit(1))
         return result.scalar_one_or_none()
     if name:
         result = await db.execute(
             select(Bill).where(
                 Bill.user_id == user_id,
+                Bill.deleted_at.is_(None),
                 func.lower(Bill.name).contains(name.lower()),
             ).order_by(Bill.due_date).limit(1)
         )

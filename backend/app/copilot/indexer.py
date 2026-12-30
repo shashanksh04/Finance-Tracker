@@ -13,7 +13,7 @@ class IndexingService:
 
     async def index_memory(self, memory_id: str) -> bool:
         result = await self.db.execute(
-            select(FinancialMemory).where(FinancialMemory.id == memory_id)
+            select(FinancialMemory).where(FinancialMemory.id == memory_id, FinancialMemory.deleted_at.is_(None))
         )
         memory = result.scalar_one_or_none()
         if not memory:
@@ -35,7 +35,7 @@ class IndexingService:
 
     async def index_transaction(self, transaction_id: str) -> bool:
         result = await self.db.execute(
-            select(Transaction).where(Transaction.id == transaction_id)
+            select(Transaction).where(Transaction.id == transaction_id, Transaction.deleted_at.is_(None))
         )
         txn = result.scalar_one_or_none()
         if not txn:
@@ -67,7 +67,7 @@ class IndexingService:
 
     async def index_bill(self, bill_id: str) -> bool:
         result = await self.db.execute(
-            select(Bill).where(Bill.id == bill_id)
+            select(Bill).where(Bill.id == bill_id, Bill.deleted_at.is_(None))
         )
         bill = result.scalar_one_or_none()
         if not bill:
@@ -103,6 +103,7 @@ class IndexingService:
         mem_result = await self.db.execute(
             select(FinancialMemory).where(
                 FinancialMemory.user_id == user_id,
+                FinancialMemory.deleted_at.is_(None),
                 FinancialMemory.memory_type.in_(["insight", "conversation", "note", "custom"]),
             )
         )
@@ -119,7 +120,7 @@ class IndexingService:
                 stats["errors"] += 1
 
         txn_result = await self.db.execute(
-            select(Transaction).where(Transaction.user_id == user_id)
+            select(Transaction).where(Transaction.user_id == user_id, Transaction.deleted_at.is_(None))
         )
         for txn in txn_result.scalars().all():
             try:
@@ -154,7 +155,7 @@ class IndexingService:
                 stats["errors"] += 1
 
         bill_result = await self.db.execute(
-            select(Bill).where(Bill.user_id == user_id)
+            select(Bill).where(Bill.user_id == user_id, Bill.deleted_at.is_(None))
         )
         for bill in bill_result.scalars().all():
             try:
@@ -196,6 +197,7 @@ class IndexingService:
 
         result = await self.db.execute(
             select(FinancialMemory).where(
+                FinancialMemory.deleted_at.is_(None),
                 FinancialMemory.embedding.is_(None),
                 FinancialMemory.embedding_vector.is_(None),
             ).limit(batch_size)

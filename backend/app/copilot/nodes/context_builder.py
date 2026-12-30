@@ -24,7 +24,7 @@ def make_context_builder(db: AsyncSession, user):
         last_month_start = (last_month_end - timedelta(days=1)).replace(day=1)
 
         async def _accounts():
-            r = await db.execute(select(Account).where(Account.user_id == user_id, Account.is_archived == False))
+            r = await db.execute(select(Account).where(Account.user_id == user_id, Account.deleted_at.is_(None), Account.is_archived == False))
             accts = r.scalars().all()
             if not accts:
                 return "No accounts set up yet."
@@ -35,18 +35,18 @@ def make_context_builder(db: AsyncSession, user):
 
         async def _income_period(s, e):
             r = await db.execute(select(func.coalesce(func.sum(Transaction.amount), 0)).where(
-                Transaction.user_id == user_id, Transaction.date >= s, Transaction.date < e, Transaction.type == "income"))
+                Transaction.user_id == user_id, Transaction.deleted_at.is_(None), Transaction.date >= s, Transaction.date < e, Transaction.type == "income"))
             return float(r.scalar() or 0)
 
         async def _expense_period(s, e):
             r = await db.execute(select(func.coalesce(func.sum(Transaction.amount), 0)).where(
-                Transaction.user_id == user_id, Transaction.date >= s, Transaction.date < e, Transaction.type == "expense"))
+                Transaction.user_id == user_id, Transaction.deleted_at.is_(None), Transaction.date >= s, Transaction.date < e, Transaction.type == "expense"))
             return float(r.scalar() or 0)
 
         async def _top_categories(s, e):
             r = await db.execute(
                 select(Transaction.category_id, func.coalesce(func.sum(Transaction.amount), 0).label("total"))
-                .where(Transaction.user_id == user_id, Transaction.date >= s, Transaction.date < e, Transaction.type == "expense")
+                .where(Transaction.user_id == user_id, Transaction.deleted_at.is_(None), Transaction.date >= s, Transaction.date < e, Transaction.type == "expense")
                 .group_by(Transaction.category_id).order_by(func.sum(Transaction.amount).desc()).limit(5))
             rows = r.all()
             if not rows:
@@ -60,7 +60,7 @@ def make_context_builder(db: AsyncSession, user):
             return ", ".join(f"{cat_map.get(rid.category_id, 'Uncategorized')}: {float(rid.total):.2f}" for rid in rows)
 
         async def _budgets():
-            r = await db.execute(select(Budget).where(Budget.user_id == user_id, Budget.is_active == True))
+            r = await db.execute(select(Budget).where(Budget.user_id == user_id, Budget.deleted_at.is_(None), Budget.is_active == True))
             budgets = r.scalars().all()
             if not budgets:
                 return "No active budgets."
@@ -74,7 +74,7 @@ def make_context_builder(db: AsyncSession, user):
             return "\n".join(lines)
 
         async def _goals():
-            r = await db.execute(select(Goal).where(Goal.user_id == user_id))
+            r = await db.execute(select(Goal).where(Goal.user_id == user_id, Goal.deleted_at.is_(None)))
             goals = r.scalars().all()
             if not goals:
                 return "No goals."

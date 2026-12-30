@@ -156,6 +156,7 @@ class CopilotService:
             select(sa_func.coalesce(sa_func.sum(Transaction.amount), 0))
             .where(
                 Transaction.user_id == user_id,
+                Transaction.deleted_at.is_(None),
                 Transaction.date >= month_start,
                 Transaction.type == "expense",
             )
