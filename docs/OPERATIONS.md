@@ -5,8 +5,8 @@ Day-to-day running of the deployed system. For what is currently broken, see
 
 ## Topology
 
-The production host runs Docker Compose with **three services** — `db`, `redis`, and `app`
-(the `app` service also contains the built frontend). Public traffic arrives through
+The production host runs Docker Compose with **four services** — `db`, `redis`, `app` (which also
+contains the built frontend) and `backup`. Public traffic arrives through
 **Cloudflare, which runs as a separate systemd unit** (`cloudflared.service`), not as a compose
 service. There is no inbound port on the host.
 
@@ -27,8 +27,9 @@ before supervisord execs).
 ```bash
 git pull
 docker compose build app
+docker compose run --rm backup now   # the new version may change the database when it starts
 docker compose up -d
-docker compose ps          # db, redis, app should all be healthy
+docker compose ps          # db, redis, app and backup should all be healthy
 docker compose logs -f app
 ```
 
@@ -53,21 +54,15 @@ Those are checked separately, per service, by their own healthchecks:
 So `docker compose ps` showing all services `healthy` *does* mean PostgreSQL and Redis are
 reachable, but that guarantee comes from their own probes, not from `/api/health`.
 
-## Deploying with `deploy.sh` — read this first
+## Deploying with `deploy.sh`
 
-`deploy.sh` is a **second, divergent** deployment path (systemd + native nginx + native
-Postgres/Redis). It is not kept in sync with the Compose setup and has three defects:
+For a Pi without Docker: systemd services, native nginx, PostgreSQL and Redis. Run it again to update.
+It creates `backend/.env` once and then keeps it, backs up before changing the database, and uses
+the same `nginx.conf` as the Docker image. Redis has no password but only listens on the Pi itself.
 
-1. **It installs bare `postgresql` with no pgvector.** Migration `a3b8c9d0e1f2` then prints a
-   message and succeeds without creating the `vector` column, so the entire memory/copilot RAG
-   layer is broken on that path — silently, because migrations report success.
-2. **It writes `REDIS_URL=redis://localhost:6379/0` with no password**, which will not connect to
-   a password-protected Redis.
-3. **Its nginx config has no `/ws` location block**, so WebSocket upgrades 404 and live dashboard
-   updates do not work.
-
-If you must use it: install `postgresql-15-pgvector`, run `CREATE EXTENSION vector;`, set a Redis
-password, and add a `/ws` block proxying with `Upgrade`/`Connection` headers.
+It has been tested with stand-ins for `apt`, `systemctl`, `nginx` and `npm`, not on a real Pi. Earlier
+versions always stopped at the nginx step. A database first set up by one of those has no `vector`
+column, so the copilot's memory stays off there; a new database gets it.
 
 ## Migrations
 
@@ -151,12 +146,31 @@ startup migrations; see above.
 
 ## Backups
 
-The system of record is the `db` container. Back it up with `pg_dump` rather than copying the
-volume, and test restores:
+`backup.sh` saves the database and the uploaded files. The `backup` service runs it every night at
+3 am (`finance-backup.timer` with `deploy.sh`), or on starting if the last backup is over a day old.
+The newest 14 are kept in `./backups`. `docker compose ps` shows `backup` as unhealthy when the last
+one is over 26 hours old.
 
 ```bash
-docker compose exec -T db pg_dump -U finance_user finance_db | gzip > backup-$(date +%F).sql.gz
+docker compose run --rm backup now        # back up now
+docker compose logs backup                # check the last run
 ```
 
-Uploaded receipts live on disk under `UPLOAD_DIR` and are **not** in the database dump. Back them
-up separately or those files are lost.
+Optional settings in `.env`: `BACKUP_DIR` (such as a USB drive), `BACKUP_KEEP`, `BACKUP_HOUR` and `TZ`
+(times are UTC without it).
+
+**Copy them off the Pi.** Backups on the same SD card are lost with it. Keep a copy of `.env` as well:
+it is not in the backup. The files are not encrypted, and only root can read them.
+
+### Restoring
+
+```bash
+docker compose stop app
+docker compose run --rm backup restore                                # list the backups
+docker compose run --rm backup restore finance-20261229-030000.dump
+docker compose start app
+```
+
+The current data is backed up first. If the database restore fails, it changes nothing. Uploaded files
+added since the backup are left in place. With `deploy.sh`, stop `finance-api`, `finance-worker` and
+`finance-beat`, then run `./backup.sh restore`.

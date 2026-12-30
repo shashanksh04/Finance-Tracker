@@ -23,9 +23,7 @@ COPY entrypoint.sh /entrypoint.sh
 RUN mkdir -p /var/lib/nginx/body /var/lib/nginx/proxy /var/lib/nginx/fastcgi /var/lib/nginx/uwsgi /var/lib/nginx/scgi && \
     chmod +x /entrypoint.sh && mkdir -p /var/www/finance-tracker/uploads /app/models && \
     chown -R app:app /app /var/www/finance-tracker /entrypoint.sh /var/lib/nginx /var/log/nginx && \
-    sed -i 's|pid /run/nginx.pid|pid /var/www/finance-tracker/nginx.pid|' /etc/nginx/nginx.conf && \
-    sed -i 's|error_log /var/log/nginx/error.log|error_log /var/www/finance-tracker/nginx-error.log|' /etc/nginx/nginx.conf && \
-    sed -i 's|access_log /var/log/nginx/access.log|access_log /var/www/finance-tracker/nginx-access.log|' /etc/nginx/nginx.conf
+    sed -i 's|pid /run/nginx.pid|pid /var/lib/nginx/nginx.pid|' /etc/nginx/nginx.conf
 
 WORKDIR /app/backend
 # adduser --system leaves HOME=/nonexistent, which is not writable. PaddleOCR 3.x

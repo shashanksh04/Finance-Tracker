@@ -101,9 +101,9 @@ Consequences:
   extension, and if it is missing it prints a message and **exits successfully without creating
   the `vector` column**. The memory and RAG layer then fails at runtime while migrations report
   clean. Install the extension and `CREATE EXTENSION vector;` before relying on those features.
-- **`deploy.sh` installs bare `postgresql` without pgvector.** On that deployment path the AI
-  layer is guaranteed to be broken, and the script's nginx config has no `/ws` block, so
-  WebSockets cannot work there either. See [OPERATIONS.md](OPERATIONS.md).
+- **`deploy.sh` is not tested on a real Pi.** Its steps were run with stand-ins for the system tools.
+- **Backups stay on the Pi.** They are not encrypted or copied anywhere else, and nothing in the app
+  warns when one fails; `docker compose ps` does. See [OPERATIONS.md](OPERATIONS.md#backups).
 - **`ix_transactions_merchant_trgm` is not a trigram index.** Despite the name, the model
   declares it as a plain b-tree index with no `gin_trgm_ops`, and nothing in the codebase
   references `pg_trgm` or `gin_trgm_ops`. There is no trigram search capability. The index itself

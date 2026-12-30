@@ -69,6 +69,34 @@ services:
       start_period: 40s
     restart: unless-stopped
 
+  # Every night: the database and uploaded files, into ./backups. See backup.sh.
+  backup:
+    image: pgvector/pgvector:pg16  # same version as db, for a matching pg_dump
+    init: true
+    entrypoint: ["bash", "/backup.sh"]
+    command: ["nightly"]
+    volumes:
+      - ./backup.sh:/backup.sh:ro
+      - ${BACKUP_DIR:-./backups}:/backups
+      - uploads:/uploads
+    environment:
+      DATABASE_URL_SYNC: postgresql+psycopg2://finance_user:${DB_PASSWORD}@db:5432/finance_db
+      UPLOAD_DIR: /uploads
+      BACKUP_DIR: /backups
+      BACKUP_KEEP: ${BACKUP_KEEP:-14}
+      BACKUP_HOUR: ${BACKUP_HOUR:-3}
+      TZ: ${TZ:-UTC}
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:  # unhealthy when the last backup is over 26 hours old
+      test: ["CMD-SHELL", "find /backups -name 'finance-*.dump' -mmin -1560 | grep -q ."]
+      interval: 5m
+      timeout: 5s
+      retries: 3
+      start_period: 5m
+    restart: unless-stopped
+
 volumes:
   pgdata:
   uploads:

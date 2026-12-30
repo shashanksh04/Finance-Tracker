@@ -9,8 +9,18 @@ were never given release notes at the time; they are recorded here for the first
 
 ## [Unreleased]
 
+### Security
+
+- **Web server logs were public in the Docker image.** nginx wrote them into the folder it serves, so
+  anyone could open `/nginx-access.log` and see visitors' IP addresses and page requests.
+- **`deploy.sh`** no longer serves uploaded files without a sign-in, uses a database password that is
+  public in this repository, or replaces `SECRET_KEY` on every run. It now also finishes: it always
+  stopped before setting up nginx. It installs pgvector and starts the background worker and scheduler.
+
 ### Added
 
+- **Nightly backups** — a `backup` service saves the database and uploaded files, keeping the newest 14
+  in `./backups`. `backup.sh restore` puts one back. See `docs/OPERATIONS.md`.
 - **Transfers** — move money between two of your accounts from the transaction form, or with
   **Pay card** / **Pay loan** on the Accounts page. A transfer is one record with a source and a
   destination, so it never counts as income or spending. Both accounts must use the same currency.

@@ -25,3 +25,6 @@ backend/supervisord.pid
 
 # TypeScript incremental build cache
 frontend/tsconfig.tsbuildinfo
+
+# Backups (backup.sh)
+backups/

@@ -219,19 +219,9 @@ Detailed breakdowns: [PROJECT_MAP.md](PROJECT_MAP.md), [docs/ARCHITECTURE.md](do
 
 ## Deployment
 
-Two deployment paths exist and **they are not equivalent**. The Docker Compose path is the one in
-use; `deploy.sh` is a systemd/nginx path that has drifted.
-
-| | Docker Compose (in use) | `deploy.sh` |
-|---|---|---|
-| pgvector | included in the `db` image | **not installed** — `postgresql` only, so the AI layer breaks |
-| Redis auth | required, via `REDIS_PASSWORD` | **no password** (`redis://localhost:6379/0`) |
-| WebSocket `/ws` | proxied | **no `/ws` location** in its nginx config |
-| Security headers | set | absent |
-| Processes | 4 supervisord programs | systemd unit + Celery units |
-
-If you use `deploy.sh`, install `postgresql-15-pgvector`, set a Redis password, and add a `/ws`
-location block before trusting it with a production database.
+Docker Compose is the way it is run. `deploy.sh` sets the same app up on a Raspberry Pi without Docker,
+using systemd services and the same nginx config; it has not been tried on a real Pi since it was
+rewritten. Both back up the database and uploaded files every night (`backup.sh`).
 
 Runbook: [docs/OPERATIONS.md](docs/OPERATIONS.md).
 

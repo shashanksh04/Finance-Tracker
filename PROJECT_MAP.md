@@ -33,7 +33,8 @@
 ├── nginx.conf               # 50M SPA CSP + /api /ws /uploads /health (NOTE mic still blocks — see §8)
 ├── supervisord.conf         # root + app, UVICORN_WORKERS env, celery concurrency env
 ├── entrypoint.sh            # alembic upgrade head → supervisord
-├── deploy.sh                # Pi bare-metal 199 lines systemd + nginx alias + cloudflared
+├── deploy.sh                # Pi without Docker: systemd + nginx.conf + cloudflared
+├── backup.sh                # Nightly backups and restore, for Docker and deploy.sh
 ├── .env.example (8 lines) / backend/.env.example (23 lines)
 ├── .gitignore / .dockerignore
 ├── README.md (146 lines brief)
@@ -220,12 +221,13 @@ Alembic 8: `172d2ca5cae9_initial` → `1375a454 onboarding` → `1f42e1b7 server
 
 | File | Details |
 |------|---------|
-| `Dockerfile` | `node:20-alpine npm ci build → /app/dist` + `python:3.12-slim + nginx supervisor ffmpeg libgomp1` `user app` `pip no-cache` `COPY backend /app/backend` `COPY dist /var/www/finance-tracker` `COPY nginx/supervisord/entrypoint mkdir /var/lib/nginx/body… chown sed pid/error/access → /var/www/nginx*.log WORKDIR /app/backend USER app EXPOSE 80 ENTRYPOINT /entrypoint.sh` **no `--platform`** |
+| `Dockerfile` | `node:20-alpine npm ci build → /app/dist` + `python:3.12-slim + nginx supervisor ffmpeg libgomp1` `user app` `pip no-cache` `COPY backend /app/backend` `COPY dist /var/www/finance-tracker` `COPY nginx/supervisord/entrypoint mkdir /var/lib/nginx/body… chown sed nginx pid → /var/lib/nginx WORKDIR /app/backend USER app EXPOSE 80 ENTRYPOINT /entrypoint.sh` **no `--platform`** |
 | `docker-compose.yml` | `db pgvector:pg16 healthcheck pg_isready interval10 timeout5 retries5` `redis 7-alpine --requirepass ${REDIS_PASSWORD} healthcheck` `app 80:80 uploads:/var/www/finance-tracker/uploads env DATABASE_URL asyncpg finance_user:${DB_PASSWORD}@db:5432/finance_db + SYNC psycopg2 + REDIS :${REDIS_PASSWORD}@redis + SECRET_KEY + CORS https://finance.shashankakumar.com,neha...,5173,8081 + OLLAMA https://ollama.com gpt-oss:120b-cloud + EMBED mxbai 1024 TTL24 depends_on condition service_healthy restart unless-stopped` `volumes pgdata uploads` |
 | `nginx.conf` | `listen 80 _ client_max_body 50M root /var/www/finance-tracker index index.html` headers `nosniff DENY X-XSS Referrer CSP default-src self script self style self unsafe-inline fonts.googleapis font.gstatic img self data connect self wss://ollama.com` `Permissions-Policy camera=(), microphone=(self), geolocation=()` **(fixed in 3b858f1 — `microphone=(self)` is now allowed for voice capture)** `Cache-Control no-cache` `location /api/ proxy 127.0.0.1:8000 Upgrade $connection_upgrade Host X-Real-IP X-Forwarded-Host 180s` `location /ws proxy 127.0.0.1:8000 86400s` `location /uploads/ proxy` `location / try_files` `location =/health 200 ok` |
 | `supervisord.conf` | `nodaemon` `program:nginx user app daemon off` `program:uvicorn bash -c uvicorn app.main:app 127.0.0.1:8000 --workers ${UVICORN_WORKERS:-1} user app` `program:celery-worker bash -c celery worker --concurrency ${CELERY_CONCURRENCY:-1} user app` `program:celery-beat user app` |
 | `entrypoint.sh` | `cd /app/backend; alembic upgrade head; exec supervisord -c supervisord.conf` |
-| `deploy.sh` | `PI_USER/APP_DIR/PI_HOST` `apt nginx postgresql python3 nodejs npm redis` `postgres finance_user:finance_pass finance_db` `pip --break-system-packages` `frontend npm build cp /var/www` `write backend/.env <<ENVEOF DATABASE_URL asyncpg ${DB_PASSWORD_VAL}@localhost/finance_db + SYNC + SECRET_KEY token_hex + ALGORITHM + REDIS :devpassword + CORS 80/trycloudflare + OLLAMA cloud + UPLOAD` `PYTHONPATH alembic upgrade head` `systemd finance-api.service User=${PI_USER} WorkingDirectory=${APP_DIR}/backend ExecStart uvicorn 127.0.0.1:8000 workers2 Restart always` `nginx sites-available alias /uploads/ try_files nginx -t restart` `cloudflared arm64 tunnel login/create/route/run quick --url 80` |
+| `deploy.sh` | Pi without Docker, safe to rerun: keeps `backend/.env`, backs up before migrating, `finance-api`, `finance-worker`, `finance-beat` and `finance-backup.timer`, shared `nginx.conf` |
+| `backup.sh` | `now`, `nightly`, `restore`; database and uploads into `backups/`. Run by the `backup` Compose service |
 | `.env.example` `backend/.env.example` | `DB_PASSWORD SECRET_KEY OLLAMA_API_KEY REDIS_PASSWORD EMBEDDING mxbai 1024 TTL24 WHISPER base.en cpu auto UPLOAD uploads CORS 5173 LOG INFO` |
 | `.gitignore` `.dockerignore` | `.env backend/.env *.log __pycache__ venv node_modules dist uploads/*` |
 
