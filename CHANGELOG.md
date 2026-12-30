@@ -59,6 +59,8 @@ were never given release notes at the time; they are recorded here for the first
 
 ### Fixed
 
+- **Changing the currency** in Settings now takes effect straight away. Amounts kept the old symbol until
+  the page was reloaded. Alert thresholds use your currency too, not always dollars.
 - **Cash flow forecast.** Spending on a card is no longer subtracted as well as the planned payment to
   that card. Choosing one account no longer includes other accounts' recurring and future transactions.
 - **Alerts** — switching an alert type off now works, a dismissed alert no longer returns 12 hours

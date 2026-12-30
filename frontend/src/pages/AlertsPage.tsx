@@ -7,7 +7,7 @@ import { Modal } from '../components/ui/Modal';
 import { LoadingSpinner } from '../components/ui/LoadingSpinner';
 import { EmptyState } from '../components/ui/EmptyState';
 import { useWebSocket } from '../hooks/useWebSocket';
-import { formatRelativeTime, cn, getSeverityColor } from '../utils/format';
+import { formatCurrency, formatRelativeTime, cn, getSeverityColor } from '../utils/format';
 import toast from 'react-hot-toast';
 
 const severityIcons = { info: Info, warning: AlertTriangle, critical: AlertCircle };
@@ -120,7 +120,7 @@ export function AlertsPage() {
             <div key={pref.id} className="flex items-center justify-between py-3 border-b border-surface-100 last:border-0">
               <div>
                 <p className="text-sm font-medium text-surface-900 dark:text-surface-100">{alertTypeLabels[pref.alert_type] || pref.alert_type}</p>
-                <p className="text-xs text-surface-500 dark:text-surface-400">Threshold: {pref.threshold ? (()=>{ try{ return new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(Number(pref.threshold)); } catch{ return `${pref.threshold}`; } })() : 'Not set'}</p>
+                <p className="text-xs text-surface-500 dark:text-surface-400">Threshold: {pref.threshold ? formatCurrency(Number(pref.threshold)) : 'Not set'}</p>
               </div>
               <button
                 onClick={() => togglePreference(pref)}

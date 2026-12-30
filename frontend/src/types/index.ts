@@ -7,7 +7,7 @@ export interface User {
   is_verified: boolean;
   onboarding_completed: boolean;
   created_at: string;
-  settings?: Record<string, unknown>;
+  settings?: Record<string, unknown> & { currency?: string };
 }
 
 export interface DailyLoginCount {

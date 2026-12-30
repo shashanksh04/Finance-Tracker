@@ -1,4 +1,5 @@
 import { differenceInCalendarDays, format, formatDistanceToNow, parseISO } from 'date-fns';
+import { useAuthStore } from '../store/authStore';
 
 const CURRENCY_LOCALE: Record<string, string> = {
   INR: 'en-IN',
@@ -14,10 +15,8 @@ const CURRENCY_LOCALE: Record<string, string> = {
 };
 
 const ZERO_DECIMAL = new Set(['JPY','KRW','VND']);
-let cachedCurrency: string | null = null;
 export function formatCurrency(amount: number, currency?: string): string {
-  const cur = currency || cachedCurrency || getDefaultCurrency();
-  if (!currency) cachedCurrency = cur;
+  const cur = currency || getDefaultCurrency();
   const locale = CURRENCY_LOCALE[cur] || 'en-US';
   const frac = ZERO_DECIMAL.has(cur) ? 0 : 2;
   try {
@@ -32,15 +31,9 @@ export function formatCurrency(amount: number, currency?: string): string {
   }
 }
 
+/** The signed-in user's currency. Read each time, so a change in Settings shows straight away. */
 export function getDefaultCurrency(): string {
-  try {
-    const raw = localStorage.getItem('auth-storage');
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      return parsed?.state?.user?.settings?.currency || 'INR';
-    }
-  } catch {}
-  return 'INR';
+  return useAuthStore.getState().user?.settings?.currency || 'INR';
 }
 
 export const CURRENCIES = [
