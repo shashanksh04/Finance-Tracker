@@ -35,6 +35,13 @@ export const accountSchema = z.object({
 });
 export type AccountForm = z.infer<typeof accountSchema>;
 
+/** A transfer needs two different accounts. */
+const checkTransferAccounts = (v: { type: string; account_id: string; to_account_id?: string }, ctx: z.RefinementCtx) => {
+  if (v.type !== 'transfer') return;
+  if (!v.to_account_id) ctx.addIssue({ code: 'custom', path: ['to_account_id'], message: 'Choose where the money goes' });
+  else if (v.to_account_id === v.account_id) ctx.addIssue({ code: 'custom', path: ['to_account_id'], message: 'Choose a different account' });
+};
+
 export const transactionSchema = z.object({
   account_id: z.string().min(1, 'Account is required'),
   to_account_id: z.string().optional(),
@@ -44,11 +51,7 @@ export const transactionSchema = z.object({
   description: z.string().trim().max(500).optional().refine((v) => !v || v.trim().length > 0, { message: 'Description cannot be blank' }),
   merchant: z.string().trim().max(120).optional(),
   date: z.string().min(1, 'Date is required').refine((v) => !isNaN(Date.parse(v)), { message: 'Invalid date' }),
-}).superRefine((v, ctx) => {
-  if (v.type !== 'transfer') return;
-  if (!v.to_account_id) ctx.addIssue({ code: 'custom', path: ['to_account_id'], message: 'Choose where the money goes' });
-  else if (v.to_account_id === v.account_id) ctx.addIssue({ code: 'custom', path: ['to_account_id'], message: 'Choose a different account' });
-});
+}).superRefine(checkTransferAccounts);
 export type TransactionForm = z.infer<typeof transactionSchema>;
 
 export const budgetSchema = z.object({
@@ -93,15 +96,20 @@ export type CategoryForm = z.infer<typeof categorySchema>;
 
 export const recurringSchema = z.object({
   account_id: z.string().min(1, 'Account is required'),
+  to_account_id: z.string().optional(),
   category_id: z.string().optional(),
-  amount: z.coerce.number().positive('Amount must be positive'),
-  type: z.enum(['income', 'expense']),
+  amount: z.coerce.number(),
+  pays_amount_due: z.boolean(),
+  type: z.enum(['income', 'expense', 'transfer']),
   description: z.string().min(1, 'Description is required'),
   merchant: z.string().optional(),
   frequency: z.enum(['daily', 'weekly', 'biweekly', 'monthly', 'quarterly', 'yearly']),
   interval_value: z.coerce.number().int().positive('Interval must be at least 1'),
   next_date: z.string().min(1, 'Next date is required'),
   end_date: z.string().optional(),
+}).superRefine((v, ctx) => {
+  checkTransferAccounts(v, ctx);
+  if (!v.pays_amount_due && !(v.amount > 0)) ctx.addIssue({ code: 'custom', path: ['amount'], message: 'Amount must be positive' });
 });
 export type RecurringForm = z.infer<typeof recurringSchema>;
 

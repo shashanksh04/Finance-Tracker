@@ -162,10 +162,15 @@ export interface RecurringTransaction {
   id: string;
   account_id: string;
   account_name: string;
+  /** Where a transfer goes; account_id is where it comes from. */
+  to_account_id?: string | null;
+  to_account_name?: string | null;
   category_id?: string;
   category_name?: string;
   amount: number;
-  type: 'income' | 'expense';
+  /** A card payment for its amount due; `amount` is then what is due now. */
+  pays_amount_due: boolean;
+  type: 'income' | 'expense' | 'transfer';
   description: string;
   merchant?: string;
   frequency: 'daily' | 'weekly' | 'biweekly' | 'monthly' | 'quarterly' | 'yearly';

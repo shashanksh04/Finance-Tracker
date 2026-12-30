@@ -33,8 +33,12 @@ def last_closing_date(statement_day: int, today: date) -> date:
     return in_month(before.year, before.month)
 
 
+def has_statement(account: Account) -> bool:
+    return account.type == "credit" and bool(account.statement_day)
+
+
 async def card_statement(db: AsyncSession, account: Account, today: Optional[date] = None) -> Optional[dict]:
-    if account.type != "credit" or not account.statement_day:
+    if not has_statement(account):
         return None
     closing = last_closing_date(account.statement_day, today or date.today())
     entered = account.statement_date == closing

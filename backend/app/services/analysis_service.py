@@ -6,6 +6,7 @@ from app.models.account import Account
 from app.models.bill import Bill
 from app.services.ledger import balance_effects
 from app.services.splits import LINE_AMOUNT, LINE_CATEGORY, by_category
+from app.services.card_statement import card_statement, has_statement, last_closing_date
 from app.services.recurring_service import RecurringService
 from datetime import date, datetime, timedelta, timezone
 from collections import defaultdict
@@ -394,6 +395,10 @@ class AnalysisService:
         3. Future-dated transactions that are neither recurring nor bill
            linked -- i.e. things the user has scheduled by hand.
 
+        Spending on a card is left out while a payment to that card is planned:
+        the payment is what takes the cash. Without one it counts when it
+        happens, since it has to be paid for at some point.
+
         Balances exclude future-dated transactions via ``_balance_as_of``,
         because ``Account.balance`` already includes them.
         """
@@ -402,9 +407,8 @@ class AnalysisService:
         horizon_end = today + timedelta(days=days)
 
         acct_stmt = select(Account).where(Account.user_id == user_id, Account.deleted_at.is_(None))
-        if account_id:
-            acct_stmt = acct_stmt.where(Account.id == account_id)
-        accounts = list((await self.db.execute(acct_stmt)).scalars().all())
+        all_accounts = list((await self.db.execute(acct_stmt)).scalars().all())
+        accounts = [a for a in all_accounts if not account_id or a.id == account_id]
 
         txn_result = await self.db.execute(
             select(Transaction).where(Transaction.user_id == user_id, Transaction.deleted_at.is_(None))
@@ -426,11 +430,6 @@ class AnalysisService:
             else:
                 liabilities += split_balance(a.type, bal)[1]
 
-        # (date, signed amount, label, kind)
-        events: List[tuple] = []
-
-        # 1. Recurring. next_date is the next occurrence not yet written as a
-        #    transaction, so there is no overlap with materialised rows.
         from app.models.recurring import RecurringTransaction
 
         rec_result = await self.db.execute(
@@ -438,24 +437,43 @@ class AnalysisService:
                 RecurringTransaction.user_id == user_id,
                 RecurringTransaction.deleted_at.is_(None),
                 RecurringTransaction.is_active.is_(True),
-                RecurringTransaction.next_date <= horizon_end,
             )
         )
-        rec_service = RecurringService(self.db)
-        for item in rec_result.scalars().all():
-            if item.end_date and item.next_date < today:
-                continue
-            occurrence = item.next_date
-            guard = 0
-            while occurrence <= horizon_end and guard < 400:
-                if not (item.end_date and occurrence > item.end_date):
-                    amt = float(item.amount or 0)
-                    signed = amt if item.type == "income" else -amt
-                    events.append((occurrence, signed, item.description or "Recurring", "recurring"))
-                occurrence = rec_service.calculate_next_date(
-                    occurrence, item.frequency, item.interval_value or 1, item.anchor_day
-                )
-                guard += 1
+        recurring = list(rec_result.scalars().all())
+
+        # The last day each card's spending is covered by a planned payment.
+        card_ids = {a.id for a in accounts if a.type in LIABILITY_ACCOUNT_TYPES}
+        planned = [(r, r.end_date or date.max) for r in recurring] + [(t, t.date.date()) for t in transactions]
+        paid_until: Dict[str, date] = {}
+        for payment, until in planned:
+            if payment.type == "transfer" and payment.to_account_id in card_ids:
+                paid_until[payment.to_account_id] = max(until, paid_until.get(payment.to_account_id, date.min))
+
+        def cash_change(item, day: date) -> float:
+            if item.type == "transfer":
+                # Only what enters or leaves spendable cash: moving money from
+                # checking to savings changes nothing, paying a card does.
+                return float(sum(v for k, v in balance_effects(item).items() if k in liquid_ids))
+            if account_id and item.account_id != account_id:
+                return 0.0
+            if day <= paid_until.get(item.account_id, date.min):
+                return 0.0
+            amount = float(item.amount or 0)
+            return amount if item.type == "income" else -amount
+
+        # (date, signed amount, label, kind)
+        events: List[tuple] = []
+
+        # 1. Recurring. next_date is the next occurrence not yet written as a
+        #    transaction, so there is no overlap with materialised rows.
+        occurrences = [(day, item) for item in recurring for day in self._occurrences(item, today, horizon_end)]
+        for day, item in occurrences:
+            if signed := cash_change(item, day):
+                events.append((day, signed, item.description or "Recurring", "recurring"))
+        cards = {a.id: (a, self._balance_as_of(a, by_acct.get(a.id, []), today)) for a in all_accounts if has_statement(a)}
+        for day, item, amount in await self._amount_due_payments(occurrences, transactions, cards, today):
+            if item.account_id in liquid_ids:
+                events.append((day, -amount, item.description or "Card payment", "recurring"))
 
         # Bills already represented by a future-dated transaction.
         bills_covered = {t.bill_id for t in transactions if t.bill_id and t.date.date() > today}
@@ -485,15 +503,8 @@ class AnalysisService:
                 continue
             if t.recurring_id or t.bill_id:
                 continue
-            if t.type == "transfer":
-                # Only what enters or leaves spendable cash: moving money from
-                # checking to savings changes nothing, paying a card does.
-                signed = float(sum(v for k, v in balance_effects(t).items() if k in liquid_ids))
-                if signed:
-                    events.append((tdate, signed, t.description or "Transfer", "scheduled"))
-                continue
-            amt = float(t.amount or 0)
-            events.append((tdate, amt if t.type == "income" else -amt, t.description or t.merchant or "Scheduled", "scheduled"))
+            if signed := cash_change(t, tdate):
+                events.append((tdate, signed, t.description or t.merchant or "Scheduled", "scheduled"))
 
         # Bucket into daily or weekly steps.
         by_day = defaultdict(float)
@@ -518,6 +529,49 @@ class AnalysisService:
             "is_overdrawn": lowest["balance"] < 0,
             "buckets": buckets,
         }
+
+    def _occurrences(self, item, today: date, horizon_end: date) -> List[date]:
+        if item.end_date and item.next_date < today:
+            return []
+        rec_service = RecurringService(self.db)
+        found = []
+        day = item.next_date
+        while day <= min(horizon_end, item.end_date or date.max) and len(found) < 400:
+            found.append(day)
+            day = rec_service.calculate_next_date(day, item.frequency, item.interval_value or 1, item.anchor_day)
+        return found
+
+    async def _amount_due_payments(self, occurrences, transactions, cards: dict, today: date) -> List[tuple]:
+        """(day, item, amount) for recurring payments of a card's amount due.
+
+        A statement that has closed gives the amount. A later one is worked out
+        from what the card owes today and everything planned on it by then.
+        """
+        planned = defaultdict(list)  # card id -> (day, change to its balance)
+        for day, item in [(t.date.date(), t) for t in transactions if t.date.date() > today] + occurrences:
+            for card_id, change in balance_effects(item).items():
+                if change and card_id in cards:
+                    planned[card_id].append((day, float(change), isinstance(item, Transaction)))
+
+        payments = []
+        for day, item in sorted(((d, i) for d, i in occurrences if i.pays_amount_due), key=lambda x: x[0]):
+            if item.to_account_id not in cards:
+                continue
+            card, balance = cards[item.to_account_id]
+            changes = planned[card.id]
+            closing = last_closing_date(card.statement_day, day)
+            if closing < today:
+                statement = await card_statement(self.db, card, day)
+                amount = statement["amount_due"] if statement else 0.0
+                # Saved transactions are already in the statement.
+                amount -= sum(c for d, c, saved in changes if c > 0 and not saved and d <= day)
+            else:
+                amount = -balance - sum(c for d, c, _ in changes if d <= closing)
+                amount = max(amount, 0) - sum(c for d, c, _ in changes if c > 0 and closing < d <= day)
+            if amount >= 0.01:
+                changes.append((day, amount, False))
+                payments.append((day, item, round(amount, 2)))
+        return payments
 
     @staticmethod
     def _build_buckets(

@@ -31,6 +31,13 @@ were never given release notes at the time; they are recorded here for the first
   balance still changes once. Adds the `transaction_splits` table (migration `f2b3c4d5e6a7`).
   Scanned bills can be split before they are saved. A recurring payment can be split too, and each
   payment it posts is split the same way (migration `a3c4d5e6f7b8`).
+- **Recurring transfers** — choose **Transfer** on the recurring form to repeat a savings or card
+  payment. It posts as a transfer, so it never counts as spending. It pauses if the two
+  currencies stop matching, and is removed with either account. Adds
+  `recurring_transactions.to_account_id` (migration `b4d5e6f7a8c9`).
+- **Recurring card payments can pay the amount due** — tick **Pay the statement's amount due**. The
+  amount is worked out on the day, less anything already paid, and a month with nothing due is
+  skipped. The cash flow forecast estimates later statements (migration `c5e6f7a8b9d0`).
 - **Categories for recurring payments** — the form now has a category; before, it could not be set there.
 - **Card statements** — set a card's statement day and credit limit to see the amount due, due date,
   minimum payment and credit left. **Pay card** offers the amount due, the minimum or the full
@@ -47,6 +54,8 @@ were never given release notes at the time; they are recorded here for the first
 
 ### Fixed
 
+- **Cash flow forecast.** Spending on a card is no longer subtracted as well as the planned payment to
+  that card. Choosing one account no longer includes other accounts' recurring and future transactions.
 - **Alerts** — switching an alert type off now works, a dismissed alert no longer returns 12 hours
   later, and an old alert no longer hides the next bill with the same name.
 - **Staying signed in** — losing the connection while the app opens no longer signs you out.

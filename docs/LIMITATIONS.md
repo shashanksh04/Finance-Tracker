@@ -53,7 +53,11 @@ None known.
 ## 4. Not implemented
 
 - **Transfer extras.** Transfers work between two accounts in the same currency. There are no
-  recurring or imported transfers, and no exchange rates.
+  imported transfers and no exchange rates. A recurring card payment for the amount due posts on
+  the same day each month, even when the calculated due date moves by a day or more. For later
+  statements the forecast only knows card spending that is recurring or already entered. With a
+  payment planned, it counts that payment and not the card's spending, so it is too hopeful if a
+  fixed payment is less than you spend.
 - **Where splits can be made.** On the transaction, scanned bill and recurring forms: not for imported or
   voice entries until they are saved, nor through the copilot. `/api/sync` cannot change a split, so
   changing the amount of a split transaction or recurring payment through it ends the split.

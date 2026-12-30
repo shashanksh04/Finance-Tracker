@@ -33,4 +33,4 @@ class Account(Base):
 
     user = relationship("User", back_populates="accounts")
     transactions = relationship("Transaction", back_populates="account", foreign_keys="Transaction.account_id")
-    recurring_transactions = relationship("RecurringTransaction", back_populates="account")
+    recurring_transactions = relationship("RecurringTransaction", back_populates="account", foreign_keys="RecurringTransaction.account_id")

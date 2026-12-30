@@ -134,7 +134,10 @@ class AccountService:
             ).values(deleted_at=now, updated_at=now)
         )
         await self.db.execute(
-            RecurringTransaction.__table__.update().where(RecurringTransaction.account_id == account_id, RecurringTransaction.deleted_at.is_(None)).values(deleted_at=now, updated_at=now)
+            RecurringTransaction.__table__.update().where(
+                or_(RecurringTransaction.account_id == account_id, RecurringTransaction.to_account_id == account_id),
+                RecurringTransaction.deleted_at.is_(None),
+            ).values(deleted_at=now, updated_at=now)
         )
         account.deleted_at = now
         await self.db.flush()

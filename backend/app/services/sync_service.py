@@ -57,7 +57,7 @@ SYNC_WRITABLE_FIELDS: dict[str, set[str]] = {
     "category_rules": {"category_id", "contains_keyword", "merchant_name", "min_amount", "max_amount", "priority", "is_active"},
     "transactions": {"account_id", "to_account_id", "category_id", "amount", "type", "description", "merchant", "date", "is_recurring", "recurring_id", "bill_id", "notes", "tags", "parent_split_id"},
     "budgets": {"category_id", "amount", "period", "start_date", "end_date", "is_active", "rollover"},
-    "recurring_transactions": {"account_id", "category_id", "amount", "type", "description", "merchant", "frequency", "interval_value", "next_date", "end_date", "is_active"},
+    "recurring_transactions": {"account_id", "to_account_id", "category_id", "amount", "type", "description", "merchant", "frequency", "interval_value", "next_date", "end_date", "is_active"},
     "goals": {"name", "target_amount", "current_amount", "deadline", "category_id", "icon", "color", "status", "monthly_contribution", "notes"},
     "alerts": {"type", "title", "message", "severity", "category_id", "related_amount", "is_read", "is_dismissed"},
     "alert_preferences": {"alert_type", "enabled", "threshold"},
@@ -80,7 +80,7 @@ REFERENCES = {
 ALLOWED_VALUES = {
     ("categories", "type"): ("income", "expense"),
     ("budgets", "period"): ("weekly", "monthly", "quarterly", "yearly"),
-    ("recurring_transactions", "type"): ("income", "expense"),
+    ("recurring_transactions", "type"): ("income", "expense", "transfer"),
     ("recurring_transactions", "frequency"): ("daily", "weekly", "biweekly", "monthly", "quarterly", "yearly"),
 }
 
@@ -187,7 +187,11 @@ def _check_transaction(values: dict, current: Optional[Transaction] = None) -> N
         values["amount"] = amount
     if "type" in values and values["type"] not in ("income", "expense", "transfer"):
         raise HTTPException(status_code=422, detail="Transaction type must be income, expense or transfer")
+    _check_transfer_sides(values, current)
 
+
+def _check_transfer_sides(values: dict, current: Optional[Transaction | RecurringTransaction] = None) -> None:
+    """A transfer needs two accounts and has no category; anything else has one account."""
     def merged(name: str) -> Any:
         return values[name] if name in values else getattr(current, name, None)
 
@@ -322,6 +326,8 @@ class SyncService:
                 filtered = _writable_values(model, record_data, writable, creating=True)
                 if model is Transaction:
                     _check_transaction(filtered)
+                elif model is RecurringTransaction:
+                    _check_transfer_sides(filtered)
                 filtered["id"] = rid
                 filtered["user_id"] = user_id
                 filtered["deleted_at"] = None
@@ -347,6 +353,8 @@ class SyncService:
                     filtered = _writable_values(model, record_data, writable, creating=True)
                     if model is Transaction:
                         _check_transaction(filtered)
+                    elif model is RecurringTransaction:
+                        _check_transfer_sides(filtered)
                     filtered["id"] = rid
                     filtered["user_id"] = user_id
                     filtered["deleted_at"] = None
@@ -364,6 +372,12 @@ class SyncService:
                         values = _writable_values(model, record_data, writable, creating=False)
                         if model is Transaction:
                             _check_transaction(values, obj)
+                        elif model is RecurringTransaction:
+                            _check_transfer_sides(values, obj)
+                            if values.get("type", obj.type) != "transfer":
+                                obj.pays_amount_due = False
+                            elif obj.pays_amount_due:
+                                values.pop("amount", None)
                         if model in (Transaction, RecurringTransaction):
                             await self._keep_split_valid(obj, values)
                         if model is Transaction:

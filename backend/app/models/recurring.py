@@ -15,10 +15,14 @@ class RecurringTransaction(Base):
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     user_id = Column(String(36), ForeignKey("users.id"), nullable=False)
     account_id = Column(String(36), ForeignKey("accounts.id"), nullable=False)
+    # Where a transfer's money goes; account_id is where it comes from.
+    to_account_id = Column(String(36), ForeignKey("accounts.id"), nullable=True)
     category_id = Column(String(36), ForeignKey("categories.id"), nullable=True)
     # [{category_id, amount}] when split; category_id above is then empty.
     splits = Column(JSON(none_as_null=True), nullable=True)
     amount = Column(Numeric(14, 2), nullable=False)
+    # A card payment for whatever its statement asks for; amount is then 0.
+    pays_amount_due = Column(Boolean, default=False, server_default=text("false"), nullable=False)
     type = Column(String, nullable=False)
     description = Column(Text, nullable=False)
     merchant = Column(String, nullable=True)
@@ -35,7 +39,8 @@ class RecurringTransaction(Base):
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 
     user = relationship("User", back_populates="recurring_transactions")
-    account = relationship("Account", back_populates="recurring_transactions")
+    account = relationship("Account", back_populates="recurring_transactions", foreign_keys=[account_id])
+    to_account = relationship("Account", foreign_keys=[to_account_id])
     category = relationship("Category", back_populates="recurring_transactions")
     transactions = relationship("Transaction", back_populates="recurring")
     bills = relationship("Bill", back_populates="recurring")

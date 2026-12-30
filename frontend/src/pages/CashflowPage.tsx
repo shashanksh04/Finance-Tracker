@@ -190,7 +190,8 @@ export function CashflowPage() {
       <p className="mt-6 text-xs text-surface-400">
         Projection combines unpaid bills, active recurring transactions, and future-dated transactions within the
         window. Balances exclude already-scheduled future transactions so they are not double-counted. Credit and loan
-        balances are shown separately and are not netted against available cash.
+        balances are shown separately and are not netted against available cash. Card spending counts when it happens,
+        unless a payment to that card is planned; then only the payment counts.
       </p>
     </div>
   );

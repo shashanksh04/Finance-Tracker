@@ -10,6 +10,8 @@ import { Modal } from '../components/ui/Modal';
 import { LoadingSpinner } from '../components/ui/LoadingSpinner';
 import { EmptyState } from '../components/ui/EmptyState';
 import { formatCurrency, formatDate, cn, getErrorMessage, todayISO } from '../utils/format';
+import { amountStyle } from '../utils/transactions';
+import { withCurrentAccount } from '../utils/formOptions';
 import { useSplit } from '../hooks/useSplit';
 import { splitLabel } from '../utils/splits';
 import { CategoryField } from '../components/CategoryField';
@@ -25,12 +27,24 @@ export function RecurringPage() {
   const { register, handleSubmit: formSubmit, reset, setValue, watch, formState: { errors } } = useForm<RecurringForm>({
     resolver: zodResolver(recurringSchema),
     defaultValues: {
-      account_id: '', category_id: '', amount: 0, type: 'expense', description: '',
+      account_id: '', to_account_id: '', category_id: '', amount: 0, pays_amount_due: false, type: 'expense', description: '',
       merchant: '', frequency: 'monthly', interval_value: 1, next_date: todayISO(), end_date: ''
     },
   });
 
   const split = useSplit();
+  const type = watch('type');
+  const isTransfer = type === 'transfer';
+  const card = isTransfer ? accounts.find((a) => a.id === watch('to_account_id') && a.type === 'credit') : undefined;
+  const paysDue = isTransfer && watch('pays_amount_due');
+  const choosePaysDue = (on: boolean) => {
+    setValue('pays_amount_due', on);
+    if (!on) return;
+    setValue('frequency', 'monthly');
+    setValue('interval_value', 1);
+    const due = card?.statement?.due_date;
+    if (due && due >= todayISO()) setValue('next_date', due);
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -48,7 +62,7 @@ export function RecurringPage() {
     setEditing(null);
     split.change(null);
     reset({
-      account_id: accounts[0]?.id || '', category_id: '', amount: 0, type: 'expense',
+      account_id: accounts[0]?.id || '', to_account_id: '', category_id: '', amount: 0, pays_amount_due: false, type: 'expense',
       description: '', merchant: '', frequency: 'monthly', interval_value: 1,
       next_date: todayISO(), end_date: ''
     });
@@ -59,7 +73,8 @@ export function RecurringPage() {
     setEditing(item);
     split.load(item.splits);
     reset({
-      account_id: item.account_id, category_id: item.category_id || '', amount: item.amount,
+      account_id: item.account_id, to_account_id: item.to_account_id || '', category_id: item.category_id || '', amount: item.amount,
+      pays_amount_due: item.pays_amount_due,
       type: item.type, description: item.description, merchant: item.merchant || '',
       frequency: item.frequency, interval_value: item.interval_value,
       next_date: item.next_date, end_date: item.end_date || ''
@@ -71,7 +86,7 @@ export function RecurringPage() {
     const splits = split.resolve(data.amount);
     if (!splits) return;
     try {
-      const payload = { ...data, end_date: data.end_date || null, category_id: splits.length ? null : data.category_id || null, splits };
+      const payload = { ...data, amount: paysDue ? undefined : data.amount, end_date: data.end_date || null, to_account_id: isTransfer ? data.to_account_id : null, category_id: splits.length ? null : data.category_id || null, splits };
       if (editing) { await recurringApi.update(editing.id, payload); toast.success('Updated'); }
       else { await recurringApi.create(payload); toast.success('Created'); }
       setShowModal(false); load();
@@ -91,7 +106,7 @@ export function RecurringPage() {
 
   return (
     <section className="page-container">
-      <PageHeader title="Recurring" subtitle="Manage recurring transactions"
+      <PageHeader title="Recurring" subtitle="Income, payments and transfers that repeat"
         action={<button onClick={openCreate} className="btn-primary"><Plus className="w-4 h-4" /> Add Recurring</button>} />
 
       {items.length === 0 ? (
@@ -101,8 +116,8 @@ export function RecurringPage() {
           {items.map((item) => (
             <div key={item.id} className={cn('card-hover p-4 flex flex-wrap items-center justify-between gap-2', !item.is_active && 'opacity-50')}>
               <div className="flex items-center gap-4 flex-1 basis-64 min-w-0">
-                <div className={cn('w-10 h-10 rounded-xl flex items-center justify-center', item.type === 'income' ? 'bg-emerald-50 dark:bg-emerald-900/30' : 'bg-red-50 dark:bg-red-900/30')}>
-                  <Repeat className={cn('w-5 h-5', item.type === 'income' ? 'text-emerald-500 dark:text-emerald-400' : 'text-red-500 dark:text-red-400')} />
+                <div className={cn('w-10 h-10 rounded-xl flex items-center justify-center', item.type === 'income' ? 'bg-emerald-50 dark:bg-emerald-900/30' : item.type === 'transfer' ? 'bg-primary-50 dark:bg-primary-900/30' : 'bg-red-50 dark:bg-red-900/30')}>
+                  <Repeat className={cn('w-5 h-5', item.type === 'income' ? 'text-emerald-500 dark:text-emerald-400' : item.type === 'transfer' ? 'text-primary-500 dark:text-primary-400' : 'text-red-500 dark:text-red-400')} />
                 </div>
                 <div className="flex-1">
                   <div className="flex items-center gap-2">
@@ -110,15 +125,15 @@ export function RecurringPage() {
                     <span className={item.is_active ? 'badge-success' : 'badge-neutral'}>{item.is_active ? 'Active' : 'Paused'}</span>
                   </div>
                   <p className="text-xs text-surface-500 dark:text-surface-400">
-                    {item.frequency} {item.interval_value > 1 ? `(every ${item.interval_value})` : ''} · Next: {formatDate(item.next_date)} · {item.account_name}
+                    {item.frequency} {item.interval_value > 1 ? `(every ${item.interval_value})` : ''} · Next: {formatDate(item.next_date)} · {item.type === 'transfer' ? `${item.account_name} → ${item.to_account_name || 'Unknown'}` : item.account_name}
                     {item.splits?.length ? ` · Split: ${splitLabel(item.splits)}` : item.category_name && ` · ${item.category_name}`}
                   </p>
                 </div>
                 <div className="text-right">
-                  <p className={cn('text-lg font-bold', item.type === 'income' ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400')}>
-                    {item.type === 'income' ? '+' : '-'}{formatCurrency(item.amount)}
+                  <p className={cn('text-lg font-bold', amountStyle(item).className)}>
+                    {amountStyle(item).sign}{formatCurrency(item.amount)}
                   </p>
-                  <p className="text-xs text-surface-500 dark:text-surface-400 capitalize">{item.frequency}</p>
+                  <p className="text-xs text-surface-500 dark:text-surface-400">{item.pays_amount_due ? 'Due now' : <span className="capitalize">{item.frequency}</span>}</p>
                 </div>
               </div>
               <div className="flex items-center gap-2 ml-auto">
@@ -138,33 +153,51 @@ export function RecurringPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="input-label">Type</label>
-              <select {...register('type', { onChange: () => { setValue('category_id', ''); split.change(null); } })} className="select-field">
+              <select {...register('type', { onChange: () => { setValue('category_id', ''); setValue('pays_amount_due', false); split.change(null); } })} className="select-field">
                 {/* The type cannot change once saved. */}
-                {editing?.type !== 'income' && <option value="expense">Expense</option>}
-                {editing?.type !== 'expense' && <option value="income">Income</option>}
+                {(!editing || editing.type === 'expense') && <option value="expense">Expense</option>}
+                {(!editing || editing.type === 'income') && <option value="income">Income</option>}
+                {(!editing || editing.type === 'transfer') && <option value="transfer">Transfer</option>}
               </select>
             </div>
             <div>
               <label className="input-label">Amount</label>
-              <input type="number" step="0.01" {...register('amount')} className="input-field" />
+              {paysDue
+                ? <p className="input-field text-surface-500 dark:text-surface-400">Whatever is due</p>
+                : <input type="number" step="0.01" {...register('amount')} className="input-field" />}
               {errors.amount && <p className="text-xs text-red-500 mt-1">{errors.amount.message}</p>}
             </div>
           </div>
           <div>
-            <label className="input-label">Account</label>
+            <label className="input-label">{isTransfer ? 'From' : 'Account'}</label>
             <select {...register('account_id')} className="select-field">
               <option value="">Select account</option>
-              {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+              {withCurrentAccount(accounts, editing?.account_id, editing?.account_name).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
             </select>
             {errors.account_id && <p className="text-xs text-red-500 mt-1">{errors.account_id.message}</p>}
           </div>
+          {isTransfer && <div>
+            <label className="input-label">To</label>
+            <select {...register('to_account_id', { onChange: () => setValue('pays_amount_due', false) })} className="select-field">
+              <option value="">Select account</option>
+              {withCurrentAccount(accounts, editing?.to_account_id, editing?.to_account_name).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+            </select>
+            {errors.to_account_id && <p className="text-xs text-red-500 mt-1">{errors.to_account_id.message}</p>}
+            {card && (card.statement_day || paysDue ? <>
+              <label className="flex items-center gap-2 mt-3 text-sm text-surface-700 dark:text-surface-300">
+                <input type="checkbox" checked={paysDue} onChange={(e) => choosePaysDue(e.target.checked)} className="rounded border-surface-300 dark:border-surface-600 text-primary-600 dark:text-primary-400" />
+                Pay the statement&apos;s amount due
+              </label>
+              {paysDue && <p className="text-xs text-surface-500 dark:text-surface-400 mt-1">Worked out on the day, less anything already paid. Skipped when nothing is due.</p>}
+            </> : <p className="text-xs text-surface-500 dark:text-surface-400 mt-1">To pay the amount due each month, set this card&apos;s statement day on the Accounts page.</p>)}
+          </div>}
           <div>
             <label className="input-label">Description</label>
-            <input type="text" {...register('description')} className="input-field" />
+            <input type="text" {...register('description')} className="input-field" placeholder={isTransfer ? 'Savings, card payment, etc.' : 'Rent, Salary, etc.'} />
             {errors.description && <p className="text-xs text-red-500 mt-1">{errors.description.message}</p>}
           </div>
-          <CategoryField split={split} total={Number(watch('amount'))} categories={categories.filter((c) => c.type === watch('type'))} current={editing}
-            value={watch('category_id') || ''} onChange={(id) => setValue('category_id', id)} />
+          {!isTransfer && <CategoryField split={split} total={Number(watch('amount'))} categories={categories.filter((c) => c.type === type)} current={editing}
+            value={watch('category_id') || ''} onChange={(id) => setValue('category_id', id)} />}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="input-label">Frequency</label>

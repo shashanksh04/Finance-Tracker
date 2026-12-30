@@ -1059,3 +1059,205 @@ class TestRecordsStayReadable:
         for value in (float("nan"), float("inf")):
             with pytest.raises(ValidationError):
                 build(value)
+
+
+@pytest.mark.asyncio
+class TestRecurringTransfers:
+    async def _add(self, db, **kw):
+        return await RecurringService(db).create("me", RecurringCreate(**_recurring(type="transfer", to_account_id="card", amount=200, **kw)))
+
+    async def _change(self, db, item, **kw):
+        return await RecurringService(db).update("me", item["id"], RecurringUpdate(**kw))
+
+    async def test_posts_one_transfer_that_is_not_spending(self, db, card):
+        budget = await _budget(db, category_id=None)
+        item = await self._add(db, category_id="food", merchant="Bank")
+        assert (item["to_account_name"], item["category_id"], item["merchant"]) == ("Visa", None, None)
+        (txn,) = await RecurringService(db).process_due()
+        assert (txn.type, txn.account_id, txn.to_account_id, txn.category_id) == ("transfer", "mine", "card", None)
+        assert await _balances(db) == (800, 500, -100)
+        assert (await AnalysisService(db).get_dashboard_summary("me"))["monthly_expenses"] == 0
+        assert (await BudgetService(db).with_spending([budget]))[0]["spent"] == 0
+        await TransactionService(db).delete("me", txn.id)
+        assert await _balances(db) == (1000, 500, -300)
+
+    async def test_several_due_items_share_an_account(self, db, card):
+        await self._add(db)
+        await self._add(db)
+        await RecurringService(db).create("me", RecurringCreate(**_recurring()))
+        await RecurringService(db).process_due()
+        assert await _balances(db) == (550, 500, 100)
+
+    async def test_accounts_are_checked(self, db, card):
+        item = await self._add(db)
+        card.currency = "EUR"
+        await db.flush()
+        for bad, code in (({"to_account_id": "mine"}, 422), ({"to_account_id": "theirs"}, 404), ({"account_id": "theirs"}, 404)):
+            with pytest.raises(HTTPException) as e:
+                await self._change(db, item, **bad)
+            assert e.value.status_code == code
+        for bad, code in (({"to_account_id": None}, 422), ({}, 422)):  # none, then another currency
+            with pytest.raises(HTTPException) as e:
+                await RecurringService(db).create("me", RecurringCreate(**{**_recurring(type="transfer", to_account_id="card"), **bad}))
+            assert e.value.status_code == code
+        changed = await self._change(db, item, to_account_id="mine2", amount=70, category_id="food")
+        assert (changed["to_account_id"], changed["amount"], changed["category_id"]) == ("mine2", 70, None)
+        assert (await self._change(db, item, to_account_id=None))["to_account_id"] == "mine2"
+
+    async def test_pauses_instead_of_posting_when_an_account_is_unusable(self, db, card):
+        await self._add(db)
+        card.currency = "EUR"
+        db.add(RecurringTransaction(id="bad", user_id="me", **_recurring(type="transfer", to_account_id="theirs")))
+        await db.flush()
+        assert await RecurringService(db).process_due() == []
+        assert await _balances(db) == (1000, 500, -300) and await _balance(db, "theirs") == 1000
+        assert not any(i["is_active"] for i in await RecurringService(db).get_all("me"))
+
+    async def test_deleting_either_account_removes_it(self, db, card):
+        await self._add(db)
+        await AccountService(db).delete("me", "card")
+        assert await RecurringService(db).get_all("me") == []
+
+    async def test_destination_is_ignored_for_other_types(self, db, card):
+        item = await RecurringService(db).create("me", RecurringCreate(**_recurring(to_account_id="card")))
+        assert item["to_account_id"] is None
+        assert (await self._change(db, item, to_account_id="card"))["to_account_id"] is None
+
+    async def test_cashflow_counts_only_what_leaves_cash(self, db, card):
+        soon = TODAY + timedelta(days=3)
+        await self._add(db, next_date=soon)
+        await RecurringService(db).create("me", RecurringCreate(**_recurring(type="transfer", to_account_id="mine2", next_date=soon)))
+        projection = AnalysisService(db).get_cashflow_projection
+        everything = await projection("me", 14)
+        assert (everything["total_inflow"], everything["total_outflow"]) == (0, 200)
+        savings = await projection("me", 14, account_id="mine2")
+        assert (savings["total_inflow"], savings["total_outflow"]) == (50, 0)
+
+    async def test_cashflow_counts_card_spending_once(self, db, card):
+        soon = TODAY + timedelta(days=3)
+
+        async def out(account_id=None):
+            return (await AnalysisService(db).get_cashflow_projection("me", 14, account_id=account_id))["total_outflow"]
+        await RecurringService(db).create("me", RecurringCreate(**_recurring(next_date=soon)))
+        await RecurringService(db).create("me", RecurringCreate(**_recurring(account_id="card", amount=30, next_date=soon)))
+        await _expense(db, 7, account_id="card", day=soon)
+        assert await out() == 87  # no payment planned
+        once = await TransactionService(db).create("me", _transfer(date=soon - timedelta(days=1), amount=5))
+        assert await out() == 92  # paid before the spending, so that is still to come
+        await TransactionService(db).update("me", once["id"], TransactionUpdate(date=soon))
+        assert await out() == 55
+        await TransactionService(db).delete("me", once["id"])
+        payment = await self._add(db, next_date=soon)
+        assert await out() == 250
+        assert (await out("mine"), await out("mine2")) == (250, 0)
+        await self._change(db, payment, next_date=TODAY + timedelta(days=30))
+        assert await out() == 50  # the next payment is after the forecast ends
+        await self._change(db, payment, is_active=False)
+        assert await out() == 87
+
+    async def test_sync(self, db, card):
+        async def push(kind, **values):
+            row = {"id": "r1", "updated_at": "2100-01-01T00:00:00", **values}
+            await SyncService(db).push_changes("me", {"recurring_transactions": {kind: [row]}})
+            return await RecurringService(db).get_by_id("me", "r1")
+        base = {**_recurring(type="transfer", amount=200), "next_date": TODAY.isoformat()}
+        for to in (None, "mine"):
+            with pytest.raises(HTTPException):
+                await push("created", **base, to_account_id=to)
+        item = await push("created", **base, to_account_id="card", category_id="food")
+        assert (item["to_account_id"], item["category_id"]) == ("card", None)
+        assert (await push("updated", type="expense"))["to_account_id"] is None
+        with pytest.raises(HTTPException):
+            await push("updated", type="transfer")
+
+
+@pytest.mark.asyncio
+class TestPayingTheAmountDue:
+    """The card owes 300, all of it on the statement that closed yesterday."""
+
+    @pytest_asyncio.fixture
+    async def visa(self, db, card):
+        card.statement_day, card.created_at = (TODAY - timedelta(days=1)).day, datetime(2025, 1, 1)
+        await db.flush()
+        return card
+
+    async def _add(self, db, **kw):
+        fields = {**_recurring(type="transfer", to_account_id="card", pays_amount_due=True), "amount": None, **kw}
+        return await RecurringService(db).create("me", RecurringCreate(**fields))
+
+    async def _run(self, db):
+        return [(float(t.amount), t.date.date()) for t in await RecurringService(db).process_due()]
+
+    async def test_pays_what_the_statement_asks_for(self, db, visa):
+        assert (await self._add(db))["amount"] == 300
+        await _expense(db, 50, account_id="card")  # on the next statement
+        visa.balance -= 50
+        assert await self._run(db) == [(300, TODAY)]
+        assert await _balances(db) == (700, 500, -50)
+        assert await self._run(db) == []
+
+    async def test_takes_off_earlier_payments(self, db, visa):
+        await self._add(db)
+        await self._add(db)  # set up twice: the second finds nothing left
+        await TransactionService(db).create("me", _transfer(amount=100))
+        assert await self._run(db) == [(200, TODAY)]
+        assert await _balances(db) == (700, 500, 0)
+
+    async def test_nothing_due_is_skipped_until_next_time(self, db, visa):
+        await self._add(db)
+        await TransactionService(db).create("me", _transfer(amount=300))
+        assert await self._run(db) == []
+        (item,) = await RecurringService(db).get_all("me")
+        assert item["is_active"] and item["next_date"] > TODAY.isoformat() and item["amount"] == 0
+
+    async def test_catches_up_in_order(self, db, visa):
+        await self._add(db)
+        await RecurringService(db).create("me", RecurringCreate(**_recurring(account_id="card", amount=10, frequency="daily", next_date=TODAY - timedelta(days=2))))
+        assert [await self._run(db) for _ in range(3)] == [
+            [(10, TODAY - timedelta(days=2))], [(10, TODAY - timedelta(days=1)), (320, TODAY)], [(10, TODAY)]]
+
+    async def test_needs_a_card_with_a_statement(self, db, visa):
+        for bad in ({"type": "expense"}, {"pays_amount_due": False}):
+            with pytest.raises(ValueError):
+                await self._add(db, **bad)
+        with pytest.raises(HTTPException) as e:
+            await self._add(db, to_account_id="mine2")
+        assert e.value.status_code == 422
+        item = await self._add(db)
+        with pytest.raises(HTTPException):
+            await RecurringService(db).update("me", item["id"], RecurringUpdate(to_account_id="mine2"))
+        visa.statement_day = None
+        assert await self._run(db) == []
+        assert (await RecurringService(db).get_by_id("me", item["id"]))["is_active"] is False
+
+    async def test_switching_to_and_from_a_fixed_amount(self, db, visa):
+        svc = RecurringService(db)
+        item = await self._add(db)
+        assert (await svc.update("me", item["id"], RecurringUpdate(description="Visa", amount=5)))["amount"] == 300
+        with pytest.raises(HTTPException) as e:
+            await svc.update("me", item["id"], RecurringUpdate(pays_amount_due=False))
+        assert e.value.status_code == 422
+        fixed = await svc.update("me", item["id"], RecurringUpdate(pays_amount_due=False, amount=50))
+        assert (fixed["pays_amount_due"], fixed["amount"]) == (False, 50)
+        assert (await svc.update("me", item["id"], RecurringUpdate(pays_amount_due=True)))["amount"] == 300
+
+    async def test_forecast_estimates_later_statements(self, db, visa):
+        async def out(days, account_id=None):
+            return (await AnalysisService(db).get_cashflow_projection("me", days, account_id=account_id))["total_outflow"]
+        await self._add(db, next_date=TODAY + timedelta(days=5))
+        await RecurringService(db).create("me", RecurringCreate(**_recurring(account_id="card", amount=40, next_date=TODAY + timedelta(days=2))))
+        assert (await out(14), await out(40), await out(40, "mine"), await out(40, "mine2")) == (300, 340, 340, 0)
+        await TransactionService(db).create("me", _transfer(amount=100, date=TODAY + timedelta(days=1)))
+        assert await out(14) == 300  # 100, then the remaining 200
+
+    async def test_sync(self, db, visa):
+        item = await self._add(db)
+
+        async def push(**values):
+            row = {"id": item["id"], "updated_at": "2100-01-01T00:00:00", **values}
+            await SyncService(db).push_changes("me", {"recurring_transactions": {"updated": [row]}})
+            return await RecurringService(db).get_by_id("me", item["id"])
+        kept = await push(amount=7, description="Visa")
+        assert (kept["pays_amount_due"], kept["amount"]) == (True, 300)
+        ended = await push(type="expense", amount=7)
+        assert (ended["pays_amount_due"], ended["amount"]) == (False, 7)

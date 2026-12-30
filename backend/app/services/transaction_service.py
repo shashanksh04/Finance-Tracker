@@ -131,6 +131,11 @@ class TransactionService:
                 "Transfers need the same currency; if one is wrong, edit that account.",
             )
 
+    async def require_transfer_accounts(self, user_id: str, from_id: str, to_id: str | None) -> None:
+        accounts = await self._lock_accounts(user_id, from_id, to_id)
+        self._require_live(accounts, from_id)
+        self._check_transfer(accounts, from_id, to_id)
+
     @staticmethod
     def _apply(accounts: dict[str, Account], effects: dict[str, Decimal], sign: int = 1) -> None:
         for account_id, change in effects.items():

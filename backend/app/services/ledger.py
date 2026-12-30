@@ -1,10 +1,11 @@
 """How a transaction moves account balances, shared by edits, sync and reports."""
 from decimal import Decimal
 
+from app.models.recurring import RecurringTransaction
 from app.models.transaction import Transaction
 
 
-def balance_effects(txn: Transaction) -> dict[str, Decimal]:
+def balance_effects(txn: Transaction | RecurringTransaction) -> dict[str, Decimal]:
     """Signed change `txn` makes to each account it touches.
 
     Income adds, expense subtracts, and a transfer moves money from
