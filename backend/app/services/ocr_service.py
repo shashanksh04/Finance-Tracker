@@ -1,4 +1,4 @@
-import os, re, asyncio, threading, time, json, subprocess, sys, tempfile, traceback
+import os, platform, re, asyncio, threading, time, json, subprocess, sys, tempfile, traceback
 from typing import Optional
 from datetime import datetime
 from PIL import Image
@@ -56,6 +56,10 @@ class OCRService:
         """Decide whether PaddleOCR can safely run in this process."""
         engine = (settings.OCR_ENGINE or "auto").lower()
         if engine == "easyocr":
+            return False
+        if sys.platform == "linux" and platform.machine() == "aarch64":
+            # Known to crash here (Raspberry Pi 5), so do not spend minutes and
+            # hundreds of MB at every start finding that out again.
             return False
         if cls._paddle_ok is None:
             with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:

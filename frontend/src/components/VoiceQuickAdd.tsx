@@ -1,174 +1,162 @@
-import React, { useState, useEffect } from 'react';
-import { Mic, X, Check, AlertCircle } from 'lucide-react';
-import { voiceApi, transactionsApi } from '../services/api';
+import { useEffect, useState } from 'react';
+import { AlertCircle, Check, Mic } from 'lucide-react';
 import { toast } from 'react-hot-toast';
-import { TransactionCreate } from '../types';
+import { accountsApi, categoriesApi, toList, transactionsApi, voiceApi } from '../services/api';
+import { useVoiceInput } from '../hooks/useVoiceInput';
+import { cn, getErrorMessage, todayISO } from '../utils/format';
+import type { Account, Category, TransactionCreate } from '../types';
+import { Modal } from './ui/Modal';
+
+const LABEL = 'block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1';
 
 export function VoiceQuickAdd({ onClose }: { onClose: () => void }) {
-  const [recording, setRecording] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [parsedTx, setParsedTx] = useState<TransactionCreate | null>(null);
   const [transcript, setTranscript] = useState('');
-  const [error, setError] = useState<string | null>(null);
+  const [draft, setDraft] = useState<TransactionCreate | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
 
-  const startRecording = async () => {
+  useEffect(() => {
+    Promise.all([accountsApi.getAll(), categoriesApi.getAll()])
+      .then(([a, c]) => { setAccounts(toList(a.data)); setCategories(toList(c.data)); })
+      .catch((err) => setError(getErrorMessage(err, 'Could not load your accounts.')));
+  }, []);
+
+  const parse = async (text: string) => {
+    setTranscript(text);
+    setDraft(null);
+    setError('');
+    setBusy(true);
     try {
-      setRecording(true);
-      setError(null);
-      setParsedTx(null);
-      
-      // Use browser's MediaRecorder
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mediaRecorder = new MediaRecorder(stream);
-      const chunks: Blob[] = [];
-
-      mediaRecorder.ondataavailable = (e) => chunks.push(e.data);
-      mediaRecorder.onstop = async () => {
-        const blob = new Blob(chunks, { type: 'audio/webm' });
-        await uploadAudio(blob);
-        stream.getTracks().forEach(track => track.stop());
-      };
-
-      mediaRecorder.start();
-      
-      // Auto-stop after 8 seconds or manual stop
-      setTimeout(() => {
-        if (mediaRecorder.state === 'recording') {
-          mediaRecorder.stop();
-        }
-      }, 8000);
-
-      // Expose the stop function to the window or state
-      (window as any).currentVoiceRecorder = mediaRecorder;
+      const { data } = await voiceApi.parse(text, todayISO());
+      setDraft(data.transaction);
     } catch (err) {
-      setError("Microphone access denied");
-      setRecording(false);
-    }
-  };
-
-  const stopRecording = () => {
-    const recorder = (window as any).currentVoiceRecorder;
-    if (recorder && recorder.state === 'recording') {
-      recorder.stop();
-    }
-    setRecording(false);
-  };
-
-  const uploadAudio = async (blob: Blob) => {
-    setLoading(true);
-    const formData = new FormData();
-    formData.append('file', blob, 'voice_tx.webm');
-
-    try {
-      const { data } = await voiceApi.quickAdd(formData);
-      setTranscript(data.text);
-      setParsedTx(data.parsed_transaction);
-    } catch (err) {
-      setError("Could not parse your request. Try again.");
+      setError(getErrorMessage(err, 'Could not understand that. Please try again.'));
     } finally {
-      setLoading(false);
+      setBusy(false);
     }
   };
 
-  const confirmTransaction = async () => {
-    if (!parsedTx) return;
-    setLoading(true);
+  const { state, toggle } = useVoiceInput({ onText: parse, onError: setError, maxSeconds: 30 });
+  const recording = state === 'recording';
+  const working = busy || state === 'starting' || state === 'transcribing';
+
+  const record = () => {
+    if (!recording) { setError(''); setDraft(null); setTranscript(''); }
+    toggle();
+  };
+
+  const edit = (changes: Partial<TransactionCreate>) => setDraft((prev) => prev && { ...prev, ...changes });
+
+  const save = async () => {
+    if (!draft) return;
+    if (!draft.account_id) { setError('Choose an account.'); return; }
+    if (!(draft.amount > 0)) { setError('Enter an amount above 0.'); return; }
+    if (!draft.date) { setError('Choose a date.'); return; }
+    setBusy(true);
+    setError('');
     try {
-      await transactionsApi.create(parsedTx);
-      toast.success("Transaction added successfully!");
+      await transactionsApi.create(draft);
+      toast.success('Transaction added');
       onClose();
     } catch (err) {
-      toast.error("Failed to save transaction");
-    } finally {
-      setLoading(false);
+      setError(getErrorMessage(err, 'Could not save the transaction.'));
+      setBusy(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-surface-900/60 backdrop-blur-sm">
-      <div className="bg-white dark:bg-surface-900 w-full max-w-md rounded-3xl shadow-2xl border border-surface-200 dark:border-surface-700 p-6 animate-scale-in">
-        <div className="flex justify-between items-center mb-6">
-          <h3 className="text-lg font-semibold text-surface-900 dark:text-surface-100">Voice Entry</h3>
-          <button onClick={onClose} className="p-2 hover:bg-surface-100 dark:hover:bg-surface-800 rounded-full">
-            <X className="w-5 h-5 text-surface-500" />
-          </button>
-        </div>
+    <Modal isOpen onClose={onClose} title="Voice entry">
+      <div className="flex flex-col items-center gap-4">
+        <button type="button" onClick={record} disabled={working} aria-label={recording ? 'Stop recording' : 'Start recording'}
+          className={cn('w-20 h-20 rounded-full flex items-center justify-center transition-all shadow-lg text-white disabled:opacity-60',
+            recording ? 'bg-red-500 scale-110 animate-pulse' : 'bg-primary-500 hover:bg-primary-600')}>
+          {recording ? <span className="w-6 h-6 bg-white rounded-sm" />
+            : working ? <span className="w-8 h-8 border-4 border-white/40 border-t-white rounded-full animate-spin" />
+            : <Mic className="w-8 h-8" />}
+        </button>
+        <p className="text-sm text-center text-surface-500 dark:text-surface-400" aria-live="polite">
+          {recording ? "Listening… say something like 'Spent 10 on coffee', then tap to stop"
+            : state === 'starting' ? 'Waiting for the microphone…'
+            : state === 'transcribing' ? 'Writing down what you said…'
+            : busy && !draft ? 'Working out the details…'
+            : draft ? 'Check the details, or tap to record again'
+            : 'Tap the mic and describe one transaction'}
+        </p>
 
-        <div className="flex flex-col items-center gap-6">
-          <button
-            onClick={recording ? stopRecording : startRecording}
-            className={cn(
-              "w-20 h-20 rounded-full flex items-center justify-center transition-all duration-300 shadow-lg",
-              recording 
-                ? "bg-red-500 text-white scale-110 animate-pulse" 
-                : "bg-primary-500 text-white hover:bg-primary-600"
-            )}
-          >
-            {recording ? <div className="w-6 h-6 bg-white rounded-sm" /> : <Mic className="w-8 h-8" />}
-          </button>
-          
-          <p className="text-sm text-center text-surface-500 dark:text-surface-400">
-            {recording ? "Listening... say 'Spent $10 on coffee'" : "Tap the mic to record your transaction"}
-          </p>
+        {error && (
+          <div role="alert" className="w-full flex items-center gap-2 p-3 rounded-xl bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 text-sm">
+            <AlertCircle className="w-4 h-4 flex-shrink-0" /> {error}
+          </div>
+        )}
 
-          {loading && <div className="w-8 h-8 border-4 border-primary-500/30 border-t-primary-500 rounded-full animate-spin" />}
-
-          {error && (
-            <div className="flex items-center gap-2 p-3 rounded-xl bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 text-sm">
-              <AlertCircle className="w-4 h-4" /> {error}
+        {transcript && (
+          <form className="w-full" onSubmit={(e) => { e.preventDefault(); if (transcript.trim()) parse(transcript.trim()); }}>
+            <label htmlFor="voice-text" className={LABEL}>What I heard</label>
+            <div className="flex gap-2">
+              <input id="voice-text" value={transcript} maxLength={1000} disabled={busy}
+                onChange={(e) => setTranscript(e.target.value)} className="input-field flex-1" />
+              <button type="submit" disabled={working || !transcript.trim()} className="btn-secondary">Redo</button>
             </div>
-          )}
+          </form>
+        )}
 
-          {parsedTx && (
-            <div className="w-full p-4 rounded-2xl bg-surface-50 dark:bg-surface-800 border border-surface-200 dark:border-surface-700 animate-fade-in">
-              <div className="mb-3">
-                <p className="text-xs font-medium text-surface-400 uppercase tracking-wider mb-1">Transcript</p>
-                <p className="text-sm italic text-surface-700 dark:text-surface-300">"{transcript}"</p>
-              </div>
-              <div className="grid grid-cols-2 gap-4 mb-6">
-                <div>
-                  <p className="text-xs font-medium text-surface-400 uppercase tracking-wider">Amount</p>
-                  <p className="text-lg font-bold text-surface-900 dark:text-surface-100">{parsedTx.amount}</p>
-                </div>
-                <div>
-                  <p className="text-xs font-medium text-surface-400 uppercase tracking-wider">Type</p>
-                  <p className={`text-lg font-bold ${parsedTx.type === 'income' ? 'text-emerald-500' : 'text-surface-900 dark:text-surface-100'}`}>
-                    {parsedTx.type === 'income' ? 'Income' : 'Expense'}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-xs font-medium text-surface-400 uppercase tracking-wider">Merchant</p>
-                  <p className="text-base font-semibold text-surface-900 dark:text-surface-100 truncate">{parsedTx.merchant || 'Auto-detected'}</p>
-                </div>
-                <div>
-                  <p className="text-xs font-medium text-surface-400 uppercase tracking-wider">Category</p>
-                  <p className="text-base font-semibold text-surface-900 dark:text-surface-100">
-                    {parsedTx.category_id ? 'Auto-categorized' : 'Uncategorized'}
-                  </p>
-                </div>
-              </div>
-              <div className="flex gap-3">
-                <button 
-                  onClick={() => setParsedTx(null)} 
-                  className="flex-1 py-2.5 rounded-xl text-sm font-medium text-surface-600 dark:text-surface-400 hover:bg-surface-100 dark:hover:bg-surface-700 transition-colors"
-                >
-                  Edit
-                </button>
-                <button 
-                  onClick={confirmTransaction} 
-                  className="flex-1 py-2.5 rounded-xl text-sm font-medium bg-primary-500 text-white hover:bg-primary-600 transition-colors flex items-center justify-center gap-2"
-                >
-                  <Check className="w-4 h-4" /> Confirm
-                </button>
-              </div>
+        {draft && (
+          <form className="w-full grid grid-cols-2 gap-3" onSubmit={(e) => { e.preventDefault(); save(); }}>
+            <div>
+              <label htmlFor="voice-amount" className={LABEL}>Amount</label>
+              <input id="voice-amount" type="number" step="0.01" min="0" value={draft.amount || ''}
+                onChange={(e) => edit({ amount: parseFloat(e.target.value) || 0 })} className="input-field" />
             </div>
-          )}
-        </div>
+            <div>
+              <label htmlFor="voice-type" className={LABEL}>Type</label>
+              <select id="voice-type" value={draft.type} className="input-field"
+                onChange={(e) => edit({ type: e.target.value as TransactionCreate['type'], category_id: null })}>
+                <option value="expense">Expense</option>
+                <option value="income">Income</option>
+              </select>
+            </div>
+            <div className="col-span-2">
+              <label htmlFor="voice-description" className={LABEL}>Description</label>
+              <input id="voice-description" value={draft.description || ''} maxLength={500}
+                onChange={(e) => edit({ description: e.target.value })} className="input-field" />
+            </div>
+            <div>
+              <label htmlFor="voice-merchant" className={LABEL}>Merchant</label>
+              <input id="voice-merchant" value={draft.merchant || ''} maxLength={120}
+                onChange={(e) => edit({ merchant: e.target.value })} className="input-field" />
+            </div>
+            <div>
+              <label htmlFor="voice-date" className={LABEL}>Date</label>
+              <input id="voice-date" type="date" value={draft.date || ''}
+                onChange={(e) => edit({ date: e.target.value })} className="input-field" />
+            </div>
+            <div>
+              <label htmlFor="voice-account" className={LABEL}>Account</label>
+              <select id="voice-account" value={draft.account_id} className="input-field"
+                onChange={(e) => edit({ account_id: e.target.value })}>
+                <option value="">Choose…</option>
+                {accounts.map((a) => <option key={a.id} value={a.id}>{a.name} ({a.currency})</option>)}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="voice-category" className={LABEL}>Category</label>
+              <select id="voice-category" value={draft.category_id || ''} className="input-field"
+                onChange={(e) => edit({ category_id: e.target.value || null })}>
+                <option value="">Choose for me</option>
+                {categories.filter((c) => c.type === draft.type).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+            </div>
+            <div className="col-span-2 flex justify-end gap-3 pt-2">
+              <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
+              <button type="submit" disabled={working || recording} className="btn-primary inline-flex items-center gap-2">
+                <Check className="w-4 h-4" /> Add
+              </button>
+            </div>
+          </form>
+        )}
       </div>
-    </div>
+    </Modal>
   );
-}
-
-function cn(...classes: string[]) {
-  return classes.filter(Boolean).join(' ');
 }

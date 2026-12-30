@@ -29,7 +29,9 @@ class Settings(BaseSettings):
 
     WHISPER_MODEL: str = "base.en"
     WHISPER_DEVICE: str = "cpu"
-    WHISPER_COMPUTE_TYPE: str = "auto"
+    WHISPER_COMPUTE_TYPE: str = "int8"
+    # Three of a Raspberry Pi 5's four cores, so the API and database keep one.
+    WHISPER_CPU_THREADS: int = 3
     WHISPER_LANGUAGE: str = ""
 
     UPLOAD_DIR: str = "uploads"

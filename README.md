@@ -161,7 +161,8 @@ imports cleanly without a populated environment. Put overrides in a gitignored `
 | `CONVERSATION_TTL_HOURS` | `24` | Copilot conversation expiry |
 | `WHISPER_MODEL` | `base.en` | |
 | `WHISPER_DEVICE` | `cpu` | |
-| `WHISPER_COMPUTE_TYPE` | `auto` | |
+| `WHISPER_COMPUTE_TYPE` | `int8` | |
+| `WHISPER_CPU_THREADS` | `3` | leaves one Raspberry Pi 5 core free |
 | `WHISPER_LANGUAGE` | `""` (auto-detect) | |
 | `UPLOAD_DIR` | `uploads` | OCR/import file storage |
 | `CORS_ORIGINS` | `http://localhost:5173` | Comma-separated |

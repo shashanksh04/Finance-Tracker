@@ -121,8 +121,16 @@ A list consumer is reading the raw paginated envelope. Wrap the read in `toList(
 
 **Receipt scan fails, or the worker restarts on a scan**
 PaddleOCR segfaults natively on ARM64. Ensure `OCR_ENGINE=auto`; never force `paddle` on this
-host. If OCR broke after an image rebuild, check that `Pillow` is still below 11 — EasyOCR 1.7.2
-requires `Pillow<11` and the requirement is currently unpinned.
+host, where it is not installed.
+
+**Voice input says speech recognition is unavailable**
+The first start downloads the speech model (about 145 MB) into the `models` volume. Check
+`docker compose logs app` for "Speech model failed to load".
+
+**Sizing for a Raspberry Pi 5**
+The defaults run one API worker, one Celery process and three model threads, leaving one core free.
+Each extra `UVICORN_WORKERS` loads another copy of the speech and receipt models. Override these,
+`WHISPER_MODEL` or `WHISPER_CPU_THREADS` in `.env`.
 
 **`docker compose ps` shows the `app` service restarting**
 Check for the OCR warmup thread or a migration failure:

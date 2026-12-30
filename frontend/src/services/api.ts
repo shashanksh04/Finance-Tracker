@@ -226,13 +226,8 @@ export const voiceApi = {
       headers: { 'Content-Type': 'multipart/form-data' },
     });
   },
-  quickAdd: (formData: FormData, opts: { save?: boolean; account_id?: string } = {}) => {
-    if (opts.save) formData.append('save', 'true');
-    if (opts.account_id) formData.append('account_id', opts.account_id);
-    return api.post('/voice/quick-add', formData, {
-      headers: { 'Content-Type': 'multipart/form-data' },
-    });
-  },
+  /** `today` is the user's own date, so "yesterday" lands on the right day. */
+  parse: (text: string, today: string) => api.post('/voice/parse', { text, today }),
 };
 
 

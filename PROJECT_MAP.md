@@ -54,7 +54,7 @@
 | **Cache/Queue** | Redis 7-alpine, Celery beat 3600/43200/900/43200/86400 | `docker-compose.yml:redis --requirepass ${REDIS_PASSWORD} healthcheck` `backend/app/tasks/__init__.py: beat_schedule 6` `backend/app/tasks/scheduled_tasks.py: _run_async ThreadPool timeout300` | broker 1 result 2 |
 | **AI** | Ollama Cloud `gpt-oss:120b-cloud` `https://ollama.com` + `mxbai-embed-large 1024 TTL24`, Whisper `base.en cpu auto` faster-whisper `vad_filter` single | `backend/app/core/config.py:24` `backend/app/copilot/agents/base.py temp0.1 num_predict2048` `backend/app/embeddings/embedding_service.py POST /api/embed` `backend/app/services/whisper_service.py singleton warmup` | No sentence-transformers, `/api/chat` + `/api/embed` via httpx 60s |
 | **Auth** | JWT HS256 `HS256` `jti` access 30m refresh 7d + `token_blacklist:{jti}` Redis + rotation + `deleted_at/is_active` guard, bcrypt | `backend/app/core/security.py` `backend/app/api/deps.py HTTPBearer auto_error False` `backend/app/services/auth_service.py:89` `backend/app/api/routes/auth.py:39 logout blacklists both` | |
-| **Infra** | Docker multi-stage, Nginx 50M SPA, Supervisor 4 procs, Systemd Pi, Cloudflared | `Dockerfile` `nginx.conf` `supervisord.conf` `entrypoint.sh` `deploy.sh` | `EXPOSE 80 → 127.0.0.1:8000 workers ${UVICORN_WORKERS:-2}` |
+| **Infra** | Docker multi-stage, Nginx 50M SPA, Supervisor 4 procs, Systemd Pi, Cloudflared | `Dockerfile` `nginx.conf` `supervisord.conf` `entrypoint.sh` `deploy.sh` | `EXPOSE 80 → 127.0.0.1:8000 workers ${UVICORN_WORKERS:-1}` |
 
 ---
 
@@ -100,7 +100,7 @@
 | `copilot.py` | `/api/copilot` | `POST /chat 30/m` `POST /chat/stream 30/m SSE` `POST /simulate 20/m` |
 | `ocr.py` | `/api/ocr` | `POST /scan 20/m` `OCRScanResponse` finally unlink |
 | `import_routes.py` | `/api/import` | `POST /preview 20/m` `POST /execute 20/m` `uploads/import/{uuid}.ext` delimiter whitelist 10MB |
-| `voice.py` | `/api/voice` | `POST /transcribe 20/m` 25MB `WhisperService.transcribe` |
+| `voice.py` | `/api/voice` | `POST /transcribe 20/m` 10MB, 120 s, audio to text; `POST /parse 20/m` text + the user's date to a suggested transaction (never saves) |
 | `sync.py` | `/api/sync` | `GET /pull?last_pulled_at` `POST /push {changes:{table:{created/updated/deleted}}}` whitelist `updated_at` server bump |
 | `admin.py` | `/api/admin` | `GET /stats` (is_admin) |
 | `ws.py` | `/ws` | WS first `{"token":access}` no double accept `is_token_blacklisted` `manager.connect asyncio.Lock` |
@@ -119,6 +119,7 @@
 | `category_service.py` | CRUD `deleted_at sort_order` wrapped |
 | `category_rule_service.py` | `match` `deleted_at` `record_hit +0.05 max1` `learn_from_correction -0.15 disable <0.2` new merchant/first-word 0.6 |
 | `transaction_service.py` | `create FOR UPDATE Decimal +income/-else record_hit` `get_filtered joinedload VALID_SORT _escape_like` enrich cached relation `update` single lock same-account `refund+charge` `delete` soft refund `FOR UPDATE`; transfers are one row `account_id -> to_account_id`; `_lock_accounts` `_check_transfer` |
+| `updates.py` | `apply_changes(record, changes)`: partial update, null ignored for required columns |
 | `ledger.py` | `balance_effects(txn)`: signed change per account, shared by transactions, sync and analysis |
 | `budget_service.py` | wrapped `delete` ` _enrich_batch` anchored `start_date` weekly `weekday` else monthly/quarterly/yearly batch `SUM` |
 | `recurring_service.py` | `process_due FOR UPDATE SKIP LOCKED` `balance +=/- amt` `next_date` calendar |
@@ -129,7 +130,8 @@
 | `analysis_service.py` | `get_period_analysis → _analyze → _sum/_count/_breakdown/_trends(parallel gather)/_top_merchants` `get_dashboard_summary parallel income/expenses/breakdown/accounts` `get_net_worth_trend reverse` `get_calendar cast Integer day` |
 | `sync_service.py` | `SYNC_TABLES 11 MODEL_MAP SYNC_WRITABLE whitelist PROTECTED balance` `pull` initial `deleted is None` else `updated>=last` + tombstone `deleted>=last` `created>=last else updated` `push filtered id+writable updated server bump LWW` |
 | `ocr_service.py` | Paddle+Easy `det 0.3` `_preprocess RGBA→RGB 960` `_extract_pdf locked load_page` `_call_llm_parse isprintable Ignore instructions` regex fallback `score/3` |
-| `whisper_service.py` | `WhisperModel(base.en cpu auto)` singleton warmup `transcribe vad_filter` via executor temp file |
+| `whisper_service.py` | `WhisperModel(base.en cpu auto)` singleton, loaded and run on its own single thread, in memory; `SpeechUnavailable` 503, `InvalidAudio` 400 |
+| `voice_service.py` | Spoken sentence to transaction: AI parse, rule-based fallback, then account and category |
 | `import_service.py` | `allowed_delims ,; \t | :` 10MB `detect_mapping fuzzy >=0.4` `_parse_row dateutil amount ()/-` `_resolve` ilike `FOR UPDATE Decimal` |
 | `goal_spending_service.py` | surplus vs `suggested*2` → `FinancialMemory goal_conflict` |
 | `core/config.py` | `SECRET_KEY ""` `HS256 30m/7d` `REDIS redis://:$REDIS_PASSWORD@localhost:6379/{0,1,2}` (password required) `OLLAMA https://ollama.com gpt-oss:120b-cloud` `EMBED mxbai 1024 TTL24` `WHISPER base.en cpu auto` `UPLOAD uploads` `CORS 5173,8081` `LOG INFO` |
@@ -202,7 +204,8 @@ Alembic 8: `172d2ca5cae9_initial` → `1375a454 onboarding` → `1f42e1b7 server
 | `src/store/authStore.ts` `themeStore.ts` | `persist auth-storage {user,tokens,isAuthenticated}` `login/register/logout/loadUser` `darkMode toggle documentElement` |
 | `src/types/index.ts` | `User AdminStats Account+Summary Category+WithChildren Transaction+Paginated Budget Recurring Goal Alert Preference Bill Memory DashboardSummary PeriodAnalysis NetWorth Calendar AuthTokens ProposedAction CashflowProjection CashflowBucket CashflowLowestPoint` 326 lines |
 | `src/services/api.ts` | `axios /api` `getStoredTokens try` `pendingRefresh` single-flight raw `axios.post /api/auth/refresh` `clearAuth` flag `Url includes refresh/login bypass` groups `authApi accountsApi categoriesApi categoryRulesApi transactionsApi (GET paginated 50 escape) budgetsApi recurringApi goalsApi alertsApi billsApi upload FormData memoriesApi ocrApi scan voiceApi transcribe analysisApi copilotApi chat chatStream(SSE fetch 401 refresh onDone buffer remainder token/status/actions) onboardingApi adminApi importApi` |
-| `src/services/voice.ts` | `getVoiceEngine browser>backend` `pickMimeType webm/ogg/mp4 transcribeAudio` `startBackendRecording getUserMedia MediaRecorder` `startBrowserRecognition en-US continuous false` `startVoice` |
+| `src/services/voice.ts` | `startRecording` (the only microphone code), `transcribe`, `isVoiceSupported` |
+| `src/hooks/useVoiceInput.ts` | Push-to-talk state: idle, starting, recording, transcribing; auto-stop; cancel on leave |
 | `src/hooks/useWebSocket.ts` | `getWsUrl wss/ws` `useWebSocket handlers deps` `shouldReconnect attempt exponential min30s 1.6^ + jitter` `send {token}` `onmessage event/data` `onclose re-arm if shouldReconnect` |
 | `src/utils/format.ts` `validation.ts` `tts.ts` | `CURRENCY_LOCALE 10 ZERO_DECIMAL KRW/VND try catch fallback` cached `cachedCurrency` `getDefaultCurrency INR` `CURRENCIES 10` `formatDate Relative formatPercentage cn getInitials getErrorMessage` `zod login/register 8+ account loan/other balance max1e12 transaction amount positive max1e12 description trim500 merchant120 date ISO budget weekly` `muted isTtsSupported stripMarkdown speak 1.05 voiceschanged queue cancel` |
 | `src/components/layout/*` `ui/*` | `DashboardLayout flex surface50 OnboardingOverlay Sidebar w64 14 nav + Admin Shield AI promo TopBar h16 sticky hamburger search ?search bell unread items ?? total ws user initials dropdown` `Modal role dialog aria-modal size sm/md/lg lock Esc focus restore` `PageHeader StatCard trending DataTable pagination EmptyState LoadingSpinner` `ErrorBoundary ActionConfirmCard ImportModal 4-step drag&drop wizard OnboardingOverlay 10 steps Welcome…All Set` |
@@ -217,7 +220,7 @@ Alembic 8: `172d2ca5cae9_initial` → `1375a454 onboarding` → `1f42e1b7 server
 | `Dockerfile` | `node:20-alpine npm ci build → /app/dist` + `python:3.12-slim + nginx supervisor ffmpeg libgomp1` `user app` `pip no-cache` `COPY backend /app/backend` `COPY dist /var/www/finance-tracker` `COPY nginx/supervisord/entrypoint mkdir /var/lib/nginx/body… chown sed pid/error/access → /var/www/nginx*.log WORKDIR /app/backend USER app EXPOSE 80 ENTRYPOINT /entrypoint.sh` **no `--platform`** |
 | `docker-compose.yml` | `db pgvector:pg16 healthcheck pg_isready interval10 timeout5 retries5` `redis 7-alpine --requirepass ${REDIS_PASSWORD} healthcheck` `app 80:80 uploads:/var/www/finance-tracker/uploads env DATABASE_URL asyncpg finance_user:${DB_PASSWORD}@db:5432/finance_db + SYNC psycopg2 + REDIS :${REDIS_PASSWORD}@redis + SECRET_KEY + CORS https://finance.shashankakumar.com,neha...,5173,8081 + OLLAMA https://ollama.com gpt-oss:120b-cloud + EMBED mxbai 1024 TTL24 depends_on condition service_healthy restart unless-stopped` `volumes pgdata uploads` |
 | `nginx.conf` | `listen 80 _ client_max_body 50M root /var/www/finance-tracker index index.html` headers `nosniff DENY X-XSS Referrer CSP default-src self script self style self unsafe-inline fonts.googleapis font.gstatic img self data connect self wss://ollama.com` `Permissions-Policy camera=(), microphone=(self), geolocation=()` **(fixed in 3b858f1 — `microphone=(self)` is now allowed for voice capture)** `Cache-Control no-cache` `location /api/ proxy 127.0.0.1:8000 Upgrade $connection_upgrade Host X-Real-IP X-Forwarded-Host 180s` `location /ws proxy 127.0.0.1:8000 86400s` `location /uploads/ proxy` `location / try_files` `location =/health 200 ok` |
-| `supervisord.conf` | `nodaemon` `program:nginx user app daemon off` `program:uvicorn bash -c uvicorn app.main:app 127.0.0.1:8000 --workers ${UVICORN_WORKERS:-2} user app` `program:celery-worker bash -c celery worker --concurrency ${CELERY_CONCURRENCY:-2} user app` `program:celery-beat user app` |
+| `supervisord.conf` | `nodaemon` `program:nginx user app daemon off` `program:uvicorn bash -c uvicorn app.main:app 127.0.0.1:8000 --workers ${UVICORN_WORKERS:-1} user app` `program:celery-worker bash -c celery worker --concurrency ${CELERY_CONCURRENCY:-1} user app` `program:celery-beat user app` |
 | `entrypoint.sh` | `cd /app/backend; alembic upgrade head; exec supervisord -c supervisord.conf` |
 | `deploy.sh` | `PI_USER/APP_DIR/PI_HOST` `apt nginx postgresql python3 nodejs npm redis` `postgres finance_user:finance_pass finance_db` `pip --break-system-packages` `frontend npm build cp /var/www` `write backend/.env <<ENVEOF DATABASE_URL asyncpg ${DB_PASSWORD_VAL}@localhost/finance_db + SYNC + SECRET_KEY token_hex + ALGORITHM + REDIS :devpassword + CORS 80/trycloudflare + OLLAMA cloud + UPLOAD` `PYTHONPATH alembic upgrade head` `systemd finance-api.service User=${PI_USER} WorkingDirectory=${APP_DIR}/backend ExecStart uvicorn 127.0.0.1:8000 workers2 Restart always` `nginx sites-available alias /uploads/ try_files nginx -t restart` `cloudflared arm64 tunnel login/create/route/run quick --url 80` |
 | `.env.example` `backend/.env.example` | `DB_PASSWORD SECRET_KEY OLLAMA_API_KEY REDIS_PASSWORD EMBEDDING mxbai 1024 TTL24 WHISPER base.en cpu auto UPLOAD uploads CORS 5173 LOG INFO` |
@@ -231,8 +234,8 @@ Health: `GET /api/health` + `GET /health 200` + docker healthchecks.
 
 | File | Flow |
 |------|------|
-| `backend/app/services/whisper_service.py` `backend/app/api/routes/voice.py` | `POST /api/voice/transcribe 20/m 25MB` `faster-whisper base.en cpu auto vad_filter` via executor temp file |
-| `frontend/src/services/voice.ts` `frontend/src/services/api.ts voiceApi` `frontend/src/utils/tts.ts` `frontend/src/pages/CopilotPage.tsx` | `getVoiceEngine browser>backend pickMimeType` `startBackendRecording getUserMedia MediaRecorder + startBrowserRecognition en-US` `stripMarkdown speak 1.05 voiceschanged queue` `CopilotPage streaming session pendingActions voiceMode muted recording TTS on done powered Ollama` voice planned: `useVoiceOrchestrator` header Mic push-to-talk + continuous 5s + barge-in (see plan) |
+| `backend/app/api/routes/voice.py` `whisper_service.py` `voice_service.py` | audio → `/transcribe` → text → `/parse` → suggested transaction |
+| `frontend/src/services/voice.ts` → `hooks/useVoiceInput.ts` → `VoiceQuickAdd.tsx`, `CopilotPage.tsx` | Both screens share one recorder. Quick add: transcribe, parse, edit, confirm. Copilot: transcribe, send as a message, read the reply out with `utils/tts.ts` (sentence by sentence). Needs HTTPS or localhost. |
 
 ---
 
@@ -250,6 +253,7 @@ Health: `GET /api/health` + `GET /health 200` + docker healthchecks.
 | `backend/app/schemas/analysis.py` | `CashflowProjectionResponse`, `CashflowBucket`, `CashflowLowestPoint` — 14 fields, fully declared (unlike the 25 untyped operations). A contract test pins the service output to the schema, because a required field the service omits 500s at runtime while every other test still passes |
 | `backend/app/api/routes/analysis.py` | `GET /api/analysis/cashflow` (`days` 7–365 default 90, `account_id` optional) |
 | `backend/app/services/recurring_service.py` | `calculate_next_date()` promoted from private `_calculate_next_date` so the projection and the hourly Celery job share one date-roll implementation |
+| `backend/alembic/versions/c9e0f1a2b3c4_require_defaulted_columns.py` | Fills NULLs in defaulted columns, then makes them NOT NULL |
 | `backend/alembic/versions/b8d9e0f1a2b3_add_transaction_to_account.py` | Adds `transactions.to_account_id` for transfers |
 | `backend/alembic/versions/f1a2b3c4d5e6_add_missing_model_indexes.py` | Creates the 5 indexes declared on models but absent from every migration; `if_not_exists=True`, reversible |
 | `backend/pytest.ini` | `pythonpath=.`, `testpaths=tests`, `asyncio_mode=strict` |

@@ -104,7 +104,8 @@ Type=simple
 User=${PI_USER}
 WorkingDirectory=${APP_DIR}/backend
 Environment=PYTHONPATH=${APP_DIR}/backend
-ExecStart=/usr/bin/python3 -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 2
+Environment=OMP_NUM_THREADS=3
+ExecStart=/usr/bin/python3 -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 Restart=always
 RestartSec=5
 StandardOutput=journal

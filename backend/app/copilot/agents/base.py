@@ -16,7 +16,8 @@ def create_llm(callbacks: Optional[list] = None) -> ChatOllama:
         "num_predict": 2048,
     }
     if settings.OLLAMA_API_KEY:
-        kwargs["api_key"] = settings.OLLAMA_API_KEY
+        # ChatOllama ignores an "api_key" argument, so the key has to go in the header.
+        kwargs["client_kwargs"] = {"headers": {"Authorization": f"Bearer {settings.OLLAMA_API_KEY}"}}
     if callbacks:
         kwargs["callbacks"] = callbacks
     return ChatOllama(**kwargs)

@@ -35,37 +35,18 @@ beat keep the stale key until they are also restarted.
 
 ---
 
-## 2. Data-integrity hazards
+## 2. Sync push
 
-**Severity: high. These can permanently break individual records.**
-
-### `POST /api/sync/push` writes NULLs into NOT NULL columns
-
-The push handler copies client values straight onto the model without filtering. Since the
-initial migration made nearly every column `nullable=True` (relying on Python-side `default=`
-for values that are actually non-nullable by contract), a client can successfully push
-`{"priority": null}` and permanently poison that record. Subsequent reads then fail Pydantic
-validation and return 500 for that row. See `backend/app/services/sync_service.py`.
-
-Transactions are the exception: a push with a missing or invalid `account_id`, `amount`, `type`
-or `date` is rejected with 422, because those values drive the account balance.
-
-### 17 response fields are declared required but are nullable in the database
-
-The same nullable-column decision means schemas declare fields as non-`Optional` that the
-database permits to be NULL — a NULL in any of them makes the whole response fail validation.
-This is the identical bug class to the `CategoryBreakdown.category_id` 500 that was fixed in
-v1.0.1; the same class of fault still exists across account, category, category-rule,
-transaction, recurring, goal, alert, memory, and auth schemas.
+`POST /api/sync/push` rejects the whole push with 404 or 422 if any record in it is missing a
+required field, has a value of the wrong kind, or points at something the user does not own. A
+client must fix that record before the rest of its changes go through. Nothing in this repo uses
+the endpoint since the mobile app was removed.
 
 ---
 
 ## 3. Correctness gaps in the AI-facing data layer
 
-**Severity: medium.**
-
-- **`GET /api/admin/stats` counts soft-deleted users**, because the count query does not filter
-  `deleted_at`.
+None known.
 
 ---
 
@@ -85,15 +66,13 @@ transaction, recurring, goal, alert, memory, and auth schemas.
 **Severity: medium, but it is worked around.**
 
 PaddleOCR 3.7's native inference segfaults on the deployment host (Cortex-A76, aarch64). A
-segfault cannot be caught in-process, so a naive call would kill the worker. The OCR service
-therefore probes PaddleOCR in a subprocess and falls back to EasyOCR 1.7.2.
+segfault cannot be caught in-process, so a naive call would kill the worker. On 64-bit ARM Linux
+PaddleOCR is therefore neither installed nor tried, and EasyOCR 1.7.2 is used. Elsewhere it is
+probed in a subprocess first.
 
 Consequences:
-- `OCR_ENGINE=paddle` will crash the worker on this host. Use `auto` (the default).
+- `OCR_ENGINE=paddle` cannot work on this host. Use `auto` (the default).
 - EasyOCR is materially slower than PaddleOCR. Receipt scans take seconds.
-- **`Pillow` is unpinned in `requirements.txt`.** EasyOCR 1.7.2 requires `Pillow<11`. A future
-  image rebuild that picks up Pillow 11+ will silently break OCR. Pin it before the next
-  rebuild — this is a latent time bomb, not a current failure.
 
 ---
 
@@ -132,9 +111,9 @@ Consequences:
 
 Stated plainly so they are not mistaken for working features:
 
-- **Voice transcription** has never been exercised with real audio. The endpoint validates
-  requests correctly and Faster-Whisper is warmed up at startup, but no end-to-end
-  transcription has been confirmed.
+- **Voice on the Raspberry Pi.** Speech has been tested end to end on a Mac with synthetic voices
+  (24 short clips), not on the Pi and not with a person at a real microphone. If it is slow there,
+  set `WHISPER_MODEL=tiny.en`, which mishears more.
 - **Calendar, net-worth trend, and the AI decision simulator's happy paths** have been smoke
   tested but not verified against reference data.
 

@@ -32,6 +32,7 @@ services:
       - "80:80"
     volumes:
       - uploads:/var/www/finance-tracker/uploads
+      - models:/app/models  # speech and receipt models, kept across redeploys
     environment:
       DATABASE_URL: postgresql+asyncpg://finance_user:${DB_PASSWORD}@db:5432/finance_db
       DATABASE_URL_SYNC: postgresql+psycopg2://finance_user:${DB_PASSWORD}@db:5432/finance_db
@@ -48,6 +49,13 @@ services:
       EMBEDDING_MODEL: mxbai-embed-large
       EMBEDDING_DIMENSION: 1024
       CONVERSATION_TTL_HOURS: 24
+      # Sized for a Raspberry Pi 5 (4 cores). Every extra API worker loads its own
+      # copy of the speech and receipt models.
+      UVICORN_WORKERS: ${UVICORN_WORKERS:-1}
+      CELERY_CONCURRENCY: ${CELERY_CONCURRENCY:-1}
+      OMP_NUM_THREADS: ${OMP_NUM_THREADS:-3}
+      WHISPER_MODEL: ${WHISPER_MODEL:-base.en}
+      WHISPER_CPU_THREADS: ${WHISPER_CPU_THREADS:-3}
     depends_on:
       db:
         condition: service_healthy
@@ -64,3 +72,4 @@ services:
 volumes:
   pgdata:
   uploads:
+  models:

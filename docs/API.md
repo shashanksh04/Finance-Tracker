@@ -173,9 +173,10 @@ documented in [ARCHITECTURE.md](ARCHITECTURE.md#cashflow-projection).
 | `GET` | `/api/transactions/{txn_id}` | TransactionResponse | — | — |
 | `PUT` | `/api/transactions/{txn_id}` | TransactionResponse | — | — |
 | `DELETE` | `/api/transactions/{txn_id}` | — | — | — |
+| `POST` | `/api/voice/parse` | ParseResponse | — | — |
 | `POST` | `/api/voice/transcribe` | TranscribeResponse | — | — |
 
-TOTAL_OPERATIONS=78
+TOTAL_OPERATIONS=79
 
 ## WebSocket
 

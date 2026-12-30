@@ -2,7 +2,8 @@ import { useState, useRef, useEffect, useCallback } from 'react';
 import { BarChart3, Bot, Mic, MicOff, PiggyBank, Send, Target, TrendingUp, Volume2, VolumeX } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { copilotApi, transactionsApi, budgetsApi, goalsApi, billsApi, categoriesApi, accountsApi } from '../services/api';
-import { startVoice, getVoiceEngine, type VoiceRecordingHandle } from '../services/voice';
+import { isVoiceSupported } from '../services/voice';
+import { useVoiceInput } from '../hooks/useVoiceInput';
 import { speak, cancelSpeech, isTtsSupported, setTtsMuted } from '../utils/tts';
 import { cn } from '../utils/format';
 import type { ProposedAction } from '../types';
@@ -64,75 +65,43 @@ export function CopilotPage() {
   const [pendingActions, setPendingActions] = useState<ProposedAction[]>([]);
   const [voiceMode, setVoiceMode] = useState(false);
   const [muted, setMuted] = useState(false);
-  const [recording, setRecording] = useState(false);
-  const [transcribing, setTranscribing] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<{ abort: () => void } | null>(null);
   const accumulatedRef = useRef('');
-  const recordingRef = useRef<VoiceRecordingHandle | null>(null);
+  // Read when a reply finishes, which can be after voice mode was switched off.
+  const voiceModeRef = useRef(voiceMode);
+  voiceModeRef.current = voiceMode;
 
-  const micSupported = getVoiceEngine() !== null;
+  const micSupported = isVoiceSupported();
   const ttsSupported = isTtsSupported();
 
   useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages, streamingContent, pendingActions]);
 
   useEffect(() => {
     return () => {
+      // A reply that finishes after leaving must not be read out on another page.
+      voiceModeRef.current = false;
+      abortRef.current?.abort();
       cancelSpeech();
-      recordingRef.current?.cancel();
     };
   }, []);
 
-  const stopRecording = useCallback(async () => {
-    const handle = recordingRef.current;
-    recordingRef.current = null;
-    setRecording(false);
-    if (!handle) return;
-    setTranscribing(true);
-    try {
-      const text = await handle.stop();
-      if (text === '__mic_denied__') {
-        toast.error('Microphone access denied. Allow mic permission and try again.');
-      } else if (!text) {
-        toast.error("Sorry, I didn't catch that. Please try again.");
-      } else {
-        setInput('');
-        await sendMessageRef.current(text);
-      }
-    } catch {
-      toast.error('Failed to process your voice. Please try again.');
-    } finally {
-      setTranscribing(false);
-    }
-  }, []);
-
-  const toggleRecording = useCallback(async () => {
-    if (recording) {
-      await stopRecording();
-      return;
-    }
-    try {
-      const handle = await startVoice();
-      recordingRef.current = handle;
-      setRecording(true);
-    } catch {
-      toast.error('Microphone access denied. Allow mic permission and try again.');
-    }
-  }, [recording, stopRecording]);
+  const { state: voiceState, toggle: toggleRecording, cancel: cancelRecording } = useVoiceInput({
+    onText: (text) => sendMessageRef.current(text),
+    onError: (message) => toast.error(message),
+  });
+  const recording = voiceState === 'recording';
+  const transcribing = voiceState === 'starting' || voiceState === 'transcribing';
 
   const handleVoiceModeToggle = useCallback(() => {
     if (!voiceMode && !micSupported) {
-      toast.error('Voice input is not supported in this browser.');
+      toast.error('Voice input needs a secure (https) page and a browser that can record audio.');
       return;
     }
-    if (voiceMode && recording) {
-      recordingRef.current?.cancel();
-      recordingRef.current = null;
-      setRecording(false);
-    }
+    cancelRecording();
     cancelSpeech();
     setVoiceMode((v) => !v);
-  }, [voiceMode, micSupported, recording]);
+  }, [voiceMode, micSupported, cancelRecording]);
 
   useEffect(() => {
     setTtsMuted(muted);
@@ -202,7 +171,7 @@ export function CopilotPage() {
           setStreamingContent('');
           setLoading(false);
           completed = true;
-          if (voiceMode && accumulatedRef.current) {
+          if (voiceModeRef.current && accumulatedRef.current) {
             speak(accumulatedRef.current);
           }
         }
@@ -225,7 +194,7 @@ export function CopilotPage() {
         }
       }
     );
-  }, [loading, sessionId, voiceMode]);
+  }, [loading, sessionId]);
 
   const sendMessageRef = useRef(sendMessage);
   sendMessageRef.current = sendMessage;

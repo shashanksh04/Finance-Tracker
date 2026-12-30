@@ -19,6 +19,24 @@ were never given release notes at the time; they are recorded here for the first
 
 ### Fixed
 
+- **Raspberry Pi 5** — one API worker and one Celery process by default, so the speech and receipt
+  models load once; model threads leave one core free; PaddleOCR, which crashes on this chip, is no
+  longer installed or probed there; downloaded models survive a redeploy (`models` volume); built
+  pages are compressed and kept by the browser; `Pillow` and `av` are held at versions the receipt
+  and speech libraries can use.
+- **Speech** — rebuilt around one recorder and one transcription endpoint, shared by quick add and
+  the copilot. Speech always goes to our own server, no longer to the browser vendor's service.
+  Fixes: the copilot microphone hanging after a pause, quick add stuck on "listening" after 8
+  seconds, the microphone staying on after closing, recordings mislabelled in Safari, replies read
+  out after leaving the page, the server freezing while the speech model loads, and AI requests
+  sent without the API key. `POST /api/voice/quick-add` is replaced by `POST /api/voice/parse`;
+  what was heard and every detail can be corrected before adding.
+- **Unreadable records** — a blank in any of 30 fields (such as a goal's saved amount or a category's
+  order) made that record, and lists containing it, fail to load. Existing blanks are filled with
+  defaults and the database now refuses new ones (migration `c9e0f1a2b3c4`). Edits ignore a null for
+  a required field, sync push rejects unusable values, and amounts that are not real numbers are
+  refused.
+- **Admin stats** — the user count no longer includes deleted users.
 - **Copilot** — answers, summaries, suggestions and memory search no longer include deleted
   transactions, bills, goals, budgets, accounts or memories. Asking about a category or account no
   longer fails when several names match.

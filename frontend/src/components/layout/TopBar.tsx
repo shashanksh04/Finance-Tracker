@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Menu, Bell, LogOut, User, Settings, Mic } from 'lucide-react';
 import { useAuthStore } from '../../store/authStore';
@@ -14,6 +14,7 @@ export function TopBar({ onMenuClick }: { onMenuClick?: () => void }) {
   const [search, setSearch] = useState('');
   const [unreadCount, setUnreadCount] = useState(0);
   const [showVoiceAdd, setShowVoiceAdd] = useState(false);
+  const closeVoiceAdd = useCallback(() => setShowVoiceAdd(false), []);
 
   const fetchUnread = () => {
     alertsApi.getAll(true, 50).then(({ data }) => {
@@ -104,7 +105,7 @@ export function TopBar({ onMenuClick }: { onMenuClick?: () => void }) {
           </div>
         </div>
       </header>
-      {showVoiceAdd && <VoiceQuickAdd onClose={() => setShowVoiceAdd(false)} />}
+      {showVoiceAdd && <VoiceQuickAdd onClose={closeVoiceAdd} />}
     </>
   );
 }
