@@ -18,7 +18,7 @@ router = APIRouter(prefix="/api/analysis", tags=["Analysis"])
 @router.get("/dashboard", response_model=DashboardSummary)
 async def get_dashboard(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     service = AnalysisService(db)
-    return await service.get_dashboard_summary(user.id)
+    return await service.get_dashboard_summary(user.id, (user.settings or {}).get("currency"))
 
 
 @router.get("/home", response_model=HomeResponse)

@@ -27,27 +27,32 @@ struct DashboardView: View {
     }
 
     private func list(_ data: Dashboard) -> some View {
-        List {
+        let currency = data.currency ?? model.currency
+        return List {
             if let problem { Label(problem, systemImage: "wifi.exclamationmark").foregroundStyle(.secondary) }
             Section {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Total balance").font(.subheadline).foregroundStyle(.secondary)
-                    Text(data.totalBalance.money(model.currency))
+                    Text(data.totalBalance.money(currency))
                         .font(.largeTitle.bold()).minimumScaleFactor(0.5).lineLimit(1)
                 }
                 .accessibilityElement(children: .combine)
                 LabeledContent {
-                    Text(data.monthlyIncome.money(model.currency)).foregroundStyle(.green)
+                    Text(data.monthlyIncome.money(currency)).foregroundStyle(.green)
                 } label: { Label("Income this month", systemImage: "arrow.down.left") }
                 LabeledContent {
-                    Text(data.monthlyExpenses.money(model.currency)).foregroundStyle(.primary)
+                    Text(data.monthlyExpenses.money(currency)).foregroundStyle(.primary)
                 } label: { Label("Spent this month", systemImage: "arrow.up.right") }
+            } footer: {
+                if let others = data.otherCurrencies, !others.isEmpty {
+                    Text("Totals are for your \(currency) accounts. Money in \(others.formatted(.list(type: .and))) isn't added in.")
+                }
             }
             if !data.upcomingBills.isEmpty {
                 Section("Upcoming bills") {
                     ForEach(data.upcomingBills) { bill in
                         LabeledContent {
-                            Text(bill.amount.money(model.currency)).foregroundStyle(.primary)
+                            Text(bill.amount.money(currency)).foregroundStyle(.primary)
                         } label: {
                             Text(bill.name)
                             Text("Due \(Day.label(bill.dueDate))")
@@ -58,8 +63,8 @@ struct DashboardView: View {
             if !data.budgetHealth.isEmpty {
                 Section("Budgets") {
                     ForEach(Array(data.budgetHealth.enumerated()), id: \.offset) { _, budget in
-                        Meter(title: budget.category,
-                              value: "\(budget.spent.money(model.currency)) of \(budget.budgeted.money(model.currency))",
+                        Meter(title: [budget.category, budget.period?.capitalized].compactMap(\.self).joined(separator: " · "),
+                              value: "\(budget.spent.money(currency)) of \(budget.budgeted.money(currency))",
                               percent: budget.percentage, isOver: budget.spent > budget.budgeted)
                     }
                 }
@@ -68,7 +73,7 @@ struct DashboardView: View {
                 Section("Where it went this month") {
                     ForEach(Array(data.spendingByCategory.enumerated()), id: \.offset) { _, item in
                         Meter(title: [item.categoryIcon, item.categoryName].compactMap(\.self).joined(separator: " "),
-                              value: item.amount.money(model.currency), percent: item.percentage)
+                              value: item.amount.money(currency), percent: item.percentage)
                     }
                 }
             }
@@ -83,7 +88,7 @@ struct DashboardView: View {
                 Section("Recent") {
                     ForEach(data.recentTransactions) { entry in
                         LabeledContent {
-                            AmountText(amount: entry.amount, kind: entry.type, currency: model.currency)
+                            AmountText(amount: entry.amount, kind: entry.type, currency: entry.currency ?? currency)
                         } label: {
                             Text(entry.description.isEmpty ? entry.type.title : entry.description)
                             Text(Day.label(entry.date))

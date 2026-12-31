@@ -119,6 +119,8 @@ class ComparisonResponse(BaseModel):
     insights: List[str]
 
 class DashboardSummary(BaseModel):
+    currency: str
+    other_currencies: List[str]
     total_balance: float
     monthly_income: float
     monthly_expenses: float

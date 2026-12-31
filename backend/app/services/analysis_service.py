@@ -288,8 +288,8 @@ class AnalysisService:
                 insights.append(f"Top 3 categories account for {round(sum(b['percentage'] for b in breakdown[:3]),1)}% of spending")
         return insights
 
-    async def get_dashboard_summary(self, user_id: str) -> dict:
-        import asyncio
+    async def get_dashboard_summary(self, user_id: str, preferred: str = None) -> dict:
+        """The iPhone app's Home. Its totals are in one currency; each recent transaction is in its account's own."""
         today = date.today()
         month_start = today.replace(day=1)
         if today.month == 12:
@@ -297,28 +297,25 @@ class AnalysisService:
         else:
             month_end = today.replace(month=today.month + 1, day=1)
 
-        monthly_income_coro = self._sum_with_filter([Transaction.user_id == user_id, Transaction.date >= month_start, Transaction.date < month_end, Transaction.type == "income"])
-        monthly_expenses_coro = self._sum_with_filter([Transaction.user_id == user_id, Transaction.date >= month_start, Transaction.date < month_end, Transaction.type == "expense"])
-        cat_breakdown_coro = self._category_breakdown(user_id, month_start, month_end)
-        from app.models.account import Account
-        from app.services.account_service import AccountService
-        acct_service = AccountService(self.db)
-
-        monthly_income, monthly_expenses, cat_breakdown, accounts_raw = await asyncio.gather(
-            monthly_income_coro, monthly_expenses_coro, cat_breakdown_coro, acct_service.get_all(user_id)
-        )
-        total_balance = sum(float(a.balance) for a in (accounts_raw["items"] if isinstance(accounts_raw, dict) else accounts_raw))
+        currency, accounts, others = await accounts_in_one_currency(self.db, user_id, preferred)
+        account_ids = [a.id for a in accounts]
+        this_month = [Transaction.user_id == user_id, Transaction.date >= month_start, Transaction.date < month_end, Transaction.account_id.in_(account_ids)]
+        monthly_income = await self._sum_with_filter([*this_month, Transaction.type == "income"])
+        monthly_expenses = await self._sum_with_filter([*this_month, Transaction.type == "expense"])
+        cat_breakdown = await self._category_breakdown(user_id, month_start, month_end, account_ids=account_ids)
+        total_balance = sum(float(a.balance or 0) for a in accounts if is_open(a))
 
         from app.services.budget_service import BudgetService
         budget_health = [
-            {"category": b["category_name"] or "Overall", "budgeted": b["available"], "spent": b["spent"], "percentage": b["percentage"]}
+            {"category": b["category_name"] or "Overall", "period": b["period"], "budgeted": b["available"], "spent": b["spent"], "percentage": b["percentage"]}
             for b in await BudgetService(self.db).get_active_with_spending(user_id)
         ]
 
         txn_result = await self.db.execute(
-            select(Transaction).where(Transaction.user_id == user_id, Transaction.deleted_at.is_(None)).order_by(Transaction.date.desc()).limit(10)
+            select(Transaction, Account.currency).join(Account, Account.id == Transaction.account_id)
+            .where(Transaction.user_id == user_id, Transaction.deleted_at.is_(None)).order_by(Transaction.date.desc()).limit(10)
         )
-        recent = [{"id": t.id, "description": t.description, "amount": float(t.amount), "type": t.type, "date": t.date.isoformat()} for t in txn_result.scalars().all()]
+        recent = [{"id": t.id, "description": t.description, "amount": float(t.amount), "currency": in_currency, "type": t.type, "date": t.date.isoformat()} for t, in_currency in txn_result.all()]
 
         from app.models.bill import Bill
         bill_result = await self.db.execute(
@@ -337,6 +334,8 @@ class AnalysisService:
         goals = [{"id": g.id, "name": g.name, "progress": round(float(g.current_amount)/float(g.target_amount)*100, 1) if float(g.target_amount) > 0 else 0} for g in goal_result.scalars().all()]
 
         return {
+            "currency": currency,
+            "other_currencies": others,
             "total_balance": round(total_balance, 2),
             "monthly_income": round(float(monthly_income), 2),
             "monthly_expenses": round(float(monthly_expenses), 2),

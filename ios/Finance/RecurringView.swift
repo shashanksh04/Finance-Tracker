@@ -69,7 +69,7 @@ struct RecurringView: View {
             Spacer()
             VStack(alignment: .trailing) {
                 AmountText(amount: item.amount, kind: item.type, currency: model.currency(of: item.accountId))
-                Text(item.paysAmountDue ? "Due now" : Recurring.repeats(item.frequency, item.intervalValue))
+                Text((item.paysAmountDue ? "Amount due · " : "") + Recurring.repeats(item.frequency, item.intervalValue))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

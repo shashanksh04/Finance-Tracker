@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.database import Base
 from app.models import Account, Bill, Budget, Category, RecurringTransaction, Transaction, TransactionSplit, User
-from app.schemas.analysis import HomeResponse, MonthSummary
+from app.schemas.analysis import DashboardSummary, HomeResponse, MonthSummary
 from app.schemas.transaction import TransactionFilterParams, TransactionResponse
 from app.services.analysis_service import AnalysisService
 from app.services.home_service import DAYS_AHEAD, HomeService, month_window
@@ -226,3 +226,42 @@ async def test_forecast_ignores_overdue_bills_as_before(db):
     await _bill(db, 100, YESTERDAY)
     await _bill(db, 20)
     assert (await AnalysisService(db).get_cashflow_projection("me", 14))["total_outflow"] == 20
+
+
+@pytest.mark.asyncio
+class TestIPhoneHome:
+    async def _summary(self, db, currency="USD"):
+        summary = await AnalysisService(db).get_dashboard_summary("me", currency)
+        return DashboardSummary.model_validate(summary).model_dump()
+
+    async def test_currencies_are_never_added_together(self, db):
+        await _put(db, Account(id="trip", user_id="me", name="Trip", type="checking", balance=600, currency="EUR"))
+        await _put(db, Budget(user_id="me", category_id="food", amount=300, period="monthly", start_date=TODAY.replace(day=1)))
+        await _txn(db, 10)
+        await _txn(db, 42.5, account_id="trip")
+        await _txn(db, 5, account_id="trip", type="income", category_id=None)
+
+        dollars = await self._summary(db)
+        assert (dollars["currency"], dollars["other_currencies"]) == ("USD", ["EUR"])
+        assert (dollars["total_balance"], dollars["monthly_income"], dollars["monthly_expenses"]) == (1200, 0, 10)
+        assert [c["amount"] for c in dollars["spending_by_category"]] == [10]
+        assert dollars["budget_health"][0]["spent"] == 10
+        assert {(t["amount"], t["currency"]) for t in dollars["recent_transactions"]} == {(10, "USD"), (42.5, "EUR"), (5, "EUR")}
+
+        euros = await self._summary(db, "EUR")
+        assert (euros["total_balance"], euros["monthly_income"], euros["monthly_expenses"]) == (600, 5, 42.5)
+
+    async def test_uses_the_accounts_currency_when_none_is_in_the_chosen_one(self, db):
+        summary = await self._summary(db, "INR")
+        assert (summary["currency"], summary["other_currencies"], summary["total_balance"]) == ("USD", [], 1200)
+
+    async def test_closed_accounts_leave_the_total_but_keep_their_spending(self, db):
+        await _put(db, Account(id="old", user_id="me", name="Old", type="checking", balance=70, is_archived=True))
+        await _txn(db, 20, account_id="old")
+        summary = await self._summary(db)
+        assert (summary["total_balance"], summary["monthly_expenses"]) == (1200, 20)
+
+    async def test_budgets_say_which_period_they_cover(self, db):
+        for period in ("monthly", "yearly"):
+            await _put(db, Budget(user_id="me", category_id="food", amount=300, period=period, start_date=TODAY.replace(month=1, day=1)))
+        assert {b["period"] for b in (await self._summary(db))["budget_health"]} == {"monthly", "yearly"}

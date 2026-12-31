@@ -103,12 +103,15 @@ nonisolated struct Recurring: Decodable, Identifiable, Hashable {
 }
 
 nonisolated struct Dashboard: Decodable {
-    struct Budget: Decodable { let category: String; let budgeted, spent, percentage: Decimal }
-    struct Entry: Decodable, Identifiable { let id, description: String; let amount: Decimal; let type: Kind; let date: String }
+    struct Budget: Decodable { let category: String; let period: String?; let budgeted, spent, percentage: Decimal }
+    struct Entry: Decodable, Identifiable { let id, description: String; let amount: Decimal; let currency: String?; let type: Kind; let date: String }
     struct Bill: Decodable, Identifiable { let id, name: String; let amount: Decimal; let dueDate: String }
     struct Goal: Decodable, Identifiable { let id, name: String; let progress: Decimal }
     struct Spending: Decodable { let categoryName: String; let categoryIcon: String?; let amount, percentage: Decimal }
 
+    // A server from before these were added leaves out the optional ones.
+    let currency: String?
+    let otherCurrencies: [String]?
     let totalBalance, monthlyIncome, monthlyExpenses: Decimal
     let budgetHealth: [Budget]
     let recentTransactions: [Entry]
