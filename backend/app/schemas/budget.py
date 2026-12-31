@@ -26,7 +26,10 @@ class BudgetResponse(BaseModel):
     category_icon: Optional[str] = None
     category_color: Optional[str] = None
     amount: float
+    currency: str
     period: str
+    period_start: date  # the period that spent, remaining and percentage are about
+    period_end: date
     start_date: date
     end_date: Optional[date] = None
     is_active: bool

@@ -8,7 +8,7 @@ LINE_AMOUNT and grouping by LINE_CATEGORY.
 from decimal import Decimal
 
 from fastapi import HTTPException
-from sqlalchemy import Select, case, delete, func, or_, select
+from sqlalchemy import Select, and_, case, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.category import Category
@@ -25,12 +25,18 @@ def by_category(query: Select) -> Select:
     return query.select_from(Transaction).outerjoin(TransactionSplit, TransactionSplit.transaction_id == Transaction.id)
 
 
-def in_category(category_id: str):
-    """Matches transactions that are wholly or partly in a category."""
+def in_category(category):
+    """Matches transactions that are wholly or partly in a category, given its id or a query for several."""
+    same = (lambda column: column == category) if isinstance(category, str) else (lambda column: column.in_(category))
     return or_(
-        Transaction.category_id == category_id,
-        Transaction.id.in_(select(TransactionSplit.transaction_id).where(TransactionSplit.category_id == category_id)),
+        same(Transaction.category_id),
+        Transaction.id.in_(select(TransactionSplit.transaction_id).where(same(TransactionSplit.category_id))),
     )
+
+
+def needs_category():
+    """Matches income and spending nobody has put in a category yet."""
+    return and_(Transaction.type != "transfer", Transaction.category_id.is_(None), Transaction.is_split.is_(False))
 
 
 def check_shares(shares: list[tuple[str | None, float]], total) -> list[tuple[str | None, Decimal]]:

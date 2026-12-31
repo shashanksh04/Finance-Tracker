@@ -1,5 +1,5 @@
 import axios, { AxiosError } from 'axios';
-import { AuthTokens } from '../types';
+import { AdminStats, AlertPreference, AuthTokens, Bill, CategoryMonthTotals, HomeData, InsightsData, InsightsPeriod, MonthSummary, NetWorthTrend, RecurringTransaction, UpcomingData, UpcomingItem, User } from '../types';
 
 const api = axios.create({
   baseURL: '/api',
@@ -98,7 +98,7 @@ export const authApi = {
   refresh: (refresh_token: string) =>
     api.post('/auth/refresh', { refresh_token }),
   getMe: () => api.get('/auth/me'),
-  updateProfile: (data: any) => api.put('/auth/profile', data),
+  updateProfile: (data: { full_name?: string; settings?: { currency: string } }) => api.put<User>('/auth/profile', data),
   changePassword: (current_password: string, new_password: string) =>
     api.post('/auth/change-password', { current_password, new_password }),
   logout: () => api.post('/auth/logout'),
@@ -143,6 +143,7 @@ export const categoriesApi = {
   update: (id: string, data: any) => api.put(`/categories/${id}`, data),
   delete: (id: string) => api.delete(`/categories/${id}`),
   seed: () => api.post('/categories/seed'),
+  getMonthTotals: () => api.get<CategoryMonthTotals>('/categories/month-totals'),
 };
 
 export const categoryRulesApi = {
@@ -170,6 +171,7 @@ export const budgetsApi = {
 
 export const recurringApi = {
   getAll: (activeOnly = false) => api.get(`/recurring/?active_only=${activeOnly}`),
+  getById: (id: string) => api.get<RecurringTransaction>(`/recurring/${id}`),
   create: (data: any) => api.post('/recurring/', data),
   update: (id: string, data: any) => api.put(`/recurring/${id}`, data),
   delete: (id: string) => api.delete(`/recurring/${id}`),
@@ -186,11 +188,12 @@ export const goalsApi = {
 export const alertsApi = {
   getAll: (unreadOnly = false, limit = 50) =>
     api.get(`/alerts/?unread_only=${unreadOnly}&limit=${limit}`),
+  markAllRead: () => api.post('/alerts/read-all'),
   markRead: (id: string) => api.post(`/alerts/${id}/read`),
   dismiss: (id: string) => api.post(`/alerts/${id}/dismiss`),
-  getPreferences: () => api.get('/alerts/preferences'),
-  updatePreference: (type: string, data: any) =>
-    api.put(`/alerts/preferences/${type}`, data),
+  getPreferences: () => api.get<AlertPreference[]>('/alerts/preferences'),
+  updatePreference: (type: string, data: { enabled: boolean; threshold?: number }) =>
+    api.put<AlertPreference>(`/alerts/preferences/${type}`, data),
   generate: () => api.post('/alerts/generate'),
 };
 
@@ -203,7 +206,11 @@ export const pushApi = {
 
 export const billsApi = {
   getAll: (unpaidOnly = false) => api.get(`/bills/?unpaid_only=${unpaidOnly}`),
-  create: (data: any) => api.post('/bills/', data),
+  getById: (id: string) => api.get<Bill>(`/bills/${id}`),
+  create: (data: any) => api.post<Bill>('/bills/', data),
+  /** Marks it paid and, with an account, takes the money out of it. */
+  pay: (id: string, data: { paid_date: string; account_id?: string; amount?: number }) => api.post<Bill>(`/bills/${id}/pay`, data),
+  unpay: (id: string) => api.post<Bill>(`/bills/${id}/unpay`),
   update: (id: string, data: any) => api.put(`/bills/${id}`, data),
   delete: (id: string) => api.delete(`/bills/${id}`),
   upload: (id: string, file: File) => {
@@ -246,13 +253,13 @@ export const voiceApi = {
 
 
 export const analysisApi = {
-  getDashboard: () => api.get('/analysis/dashboard'),
-  getPeriod: (params: any) => api.get('/analysis/period', { params }),
-  getNetWorthTrend: (months: number) => api.get('/analysis/net-worth-trend', { params: { months } }),
-  getCalendar: (year: number, month: number) => api.get('/analysis/calendar', { params: { year, month } }),
-  getCashflow: (days: number, accountId?: string) =>
-    api.get('/analysis/cashflow', { params: { days, ...(accountId ? { account_id: accountId } : {}) } }),
-  getBudgetAdvice: () => api.get('/analysis/budget-advisor'),
+  getHome: () => api.get<HomeData>('/analysis/home'),
+  getMonthSummary: () => api.get<MonthSummary>('/analysis/month-summary'),
+  getInsights: (period: InsightsPeriod, day: string) => api.get<InsightsData>('/analysis/insights', { params: { period, day } }),
+  getNetWorthTrend: (months: number) => api.get<NetWorthTrend>('/analysis/net-worth-trend', { params: { months } }),
+  getUpcoming: (days = 30, accountId?: string) =>
+    api.get<UpcomingData>('/analysis/upcoming', { params: { days, ...(accountId ? { account_id: accountId } : {}) } }),
+  getPlanned: (start: string, end: string) => api.get<UpcomingItem[]>('/analysis/planned', { params: { start, end } }),
 };
 
 
@@ -321,11 +328,11 @@ export const copilotApi = {
 };
 
 export const onboardingApi = {
-  complete: () => api.patch('/auth/onboarding'),
+  complete: () => api.patch<User>('/auth/onboarding'),
 };
 
 export const adminApi = {
-  getStats: () => api.get('/admin/stats'),
+  getStats: () => api.get<AdminStats>('/admin/stats'),
 };
 
 export const importApi = {

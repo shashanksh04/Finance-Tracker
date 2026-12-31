@@ -154,7 +154,7 @@ class TestAlertsWorthSending:
 
     async def test_an_old_alert_does_not_silence_the_next_bill(self, db):
         old = date.today() - timedelta(days=20)
-        db.add(Alert(user_id="me", type="bill_due", title="Bill Due: Power", message="m", severity="warning", created_at=datetime.combine(old, time())))
+        db.add(Alert(user_id="me", type="bill_due", title="Power is due", message="m", severity="warning", created_at=datetime.combine(old, time())))
         await self._bill(db, date.today() + timedelta(days=1))
         assert len(await AlertService(db).generate_alerts("me")) == 1
 

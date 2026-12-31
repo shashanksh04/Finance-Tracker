@@ -19,6 +19,7 @@ class AlertPreferenceResponse(BaseModel):
     alert_type: str
     enabled: bool
     threshold: Optional[float] = None
+    default_threshold: Optional[float] = None  # used until the user picks one
 
     class Config:
         from_attributes = True

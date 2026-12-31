@@ -34,3 +34,12 @@ class CategoryWithChildren(CategoryResponse):
     children: List["CategoryWithChildren"] = []
     total_spent: float = 0
     budget_amount: Optional[float] = None
+
+
+class CategoryMonthTotal(BaseModel):
+    amount: float
+    count: int
+
+class CategoryMonthTotals(BaseModel):
+    currency: str
+    totals: dict[str, CategoryMonthTotal]

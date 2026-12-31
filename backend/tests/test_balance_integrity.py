@@ -328,7 +328,7 @@ class TestBudgetAlerts:
         await _expense(db, 95)
         # Two leftovers from last period: neither may crash or suppress.
         for _ in range(2):
-            db.add(Alert(user_id="me", type="budget_exceeded", title="t", message="m", severity="warning",
+            db.add(Alert(user_id="me", type="budget_exceeded", title="Food budget is nearly used", message="m", severity="warning",
                          category_id="food", created_at=datetime(LAST_MONTH.year, LAST_MONTH.month, 1)))
         await db.flush()
         svc = AlertService(db)

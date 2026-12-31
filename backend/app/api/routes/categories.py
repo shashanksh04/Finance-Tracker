@@ -4,7 +4,7 @@ from app.core.database import get_db
 from app.api.deps import get_current_user
 from app.models.user import User
 from app.models.category import Category
-from app.schemas.category import CategoryCreate, CategoryUpdate, CategoryResponse
+from app.schemas.category import CategoryCreate, CategoryUpdate, CategoryMonthTotals, CategoryResponse
 from app.services.category_service import CategoryService
 from app.services.auth_service import DEFAULT_EXPENSE_CATEGORIES, DEFAULT_INCOME_CATEGORIES
 from typing import List, Optional
@@ -42,6 +42,11 @@ async def seed_categories(user: User = Depends(get_current_user), db: AsyncSessi
         db.add(Category(user_id=user.id, type="income", **cat))
     await db.flush()
     return {"message": "Default categories created"}
+
+
+@router.get("/month-totals", response_model=CategoryMonthTotals)
+async def month_totals(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    return await CategoryService(db).month_totals(user.id, (user.settings or {}).get("currency"))
 
 
 @router.get("/{category_id}", response_model=CategoryResponse)

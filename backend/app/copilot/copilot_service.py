@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import uuid
 from typing import AsyncGenerator, Optional
 import httpx
@@ -21,20 +22,36 @@ from app.core.currency import get_currency_symbol
 from datetime import date
 
 
+logger = logging.getLogger(__name__)
+
+STATUS = {
+    "get_spending_by_category": "Adding up your spending", "get_budget_health": "Checking your budgets",
+    "get_recent_transactions": "Finding transactions", "get_upcoming_bills": "Checking your bills",
+    "compare_periods": "Comparing", "compare_periods_tool": "Comparing", "analyze_period": "Adding up your spending",
+    "get_goal_progress": "Checking your goals", "get_goal_spending_impact": "Checking your goals",
+}
+UNAVAILABLE = "Copilot can't answer right now. Nothing was changed. Please try again in a few minutes."
+
+
 class StreamingCallbackHandler(AsyncCallbackHandler):
+    """Passes on the words of an answer. The supervisor's own words only pick who answers."""
+
     def __init__(self, queue: asyncio.Queue):
         self.queue = queue
+        self.hidden = set()
 
-    async def on_llm_new_token(self, token: str, **kwargs):
-        if token:
+    async def on_chat_model_start(self, serialized, messages, *, run_id=None, metadata=None, **kwargs):
+        if (metadata or {}).get("langgraph_node") == "supervisor":
+            self.hidden.add(run_id)
+
+    async def on_llm_new_token(self, token: str, *, run_id=None, **kwargs):
+        if token and run_id not in self.hidden:
             await self.queue.put(("token", token))
 
     async def on_tool_start(self, serialized: dict, input_str: str, **kwargs):
         name = serialized.get("name", "tool")
-        await self.queue.put(("status", f"Running {name}..."))
+        await self.queue.put(("status", STATUS.get(name, "Looking at your money")))
 
-    async def on_tool_end(self, output: str, **kwargs):
-        await self.queue.put(("status", "Tool complete"))
 
 
 class CopilotService:
@@ -82,7 +99,7 @@ class CopilotService:
     ) -> AsyncGenerator[str, None]:
         session_id = request.session_id or str(uuid.uuid4())
         yield self._sse_event("session_id", session_id)
-        yield self._sse_event("status", "Analyzing your finances...")
+        yield self._sse_event("status", "Looking at your money")
 
         queue = asyncio.Queue()
         callback = StreamingCallbackHandler(queue)
@@ -109,7 +126,8 @@ class CopilotService:
                             return
                         exc = graph_task.exception()
                         if exc:
-                            yield self._sse_event("error", str(exc))
+                            logger.error("Copilot failed", exc_info=exc)
+                            yield self._sse_event("error", UNAVAILABLE)
                             return
                         while not queue.empty():
                             et, c = queue.get_nowait()
@@ -125,8 +143,8 @@ class CopilotService:
             except Exception:
                 final_state = state
 
-            if not reply:
-                reply = final_state.get("final_response", "")
+            # The whole answer, without anything said on the way to it.
+            yield self._sse_event("reply", final_state.get("final_response") or reply)
 
             actions = final_state.get("proposed_actions", [])
             if actions:

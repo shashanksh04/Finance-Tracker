@@ -5,6 +5,7 @@ from datetime import date, datetime, timedelta, timezone
 from app.models.budget import Budget
 from app.models.transaction import Transaction
 from app.schemas.budget import BudgetCreate, BudgetUpdate
+from app.services.one_currency import accounts_in_one_currency
 from app.services.splits import LINE_AMOUNT, LINE_CATEGORY, by_category
 from app.services.ownership import require_owned_category
 from app.services.updates import apply_changes
@@ -161,7 +162,7 @@ class BudgetService:
         )
         return await self.with_spending(list(result.unique().scalars().all()))
 
-    async def _carried_over(self, windows: list[tuple[Budget, date, date]]) -> dict[str, float]:
+    async def _carried_over(self, windows: list[tuple[Budget, date, date]], account_ids: list[str]) -> dict[str, float]:
         """Unspent money brought into the current period, by budget id, for budgets that roll over."""
         rolling = [(b, start) for b, start, _ in windows
                    if b.rollover and budget_window(b.period, b.start_date)[0] < start]
@@ -174,6 +175,7 @@ class BudgetService:
                 Transaction.type == "expense",
                 Transaction.date >= min(budget_window(b.period, b.start_date)[0] for b, _ in rolling),
                 Transaction.date < max(start for _, start in rolling),
+                Transaction.account_id.in_(account_ids),
                 Transaction.deleted_at.is_(None),
             )
             .group_by(LINE_CATEGORY, Transaction.date)
@@ -190,11 +192,14 @@ class BudgetService:
         return carried
 
     async def with_spending(self, budgets: list[Budget]) -> list[dict]:
+        """Each budget with its spending so far. A budget is in the user's currency, so only accounts in it count."""
         if not budgets:
             return []
         today = date.today()
         result = [(b, *current_budget_window(b, today)) for b in budgets]
         user_id = budgets[0].user_id
+        currency, accounts, _ = await accounts_in_one_currency(self.db, user_id)
+        account_ids = [a.id for a in accounts]
         ranges: dict[tuple[date, date], list[Budget]] = {}
         for budget, start, end in result:
             ranges.setdefault((start, end), []).append(budget)
@@ -210,6 +215,7 @@ class BudgetService:
                     Transaction.type == "expense",
                     Transaction.date >= r_start,
                     Transaction.date < r_end,
+                    Transaction.account_id.in_(account_ids),
                     Transaction.deleted_at.is_(None),
                     LINE_CATEGORY.in_(cat_ids),
                 )
@@ -229,12 +235,13 @@ class BudgetService:
                     Transaction.type == "expense",
                     Transaction.date >= r_start,
                     Transaction.date < r_end,
+                    Transaction.account_id.in_(account_ids),
                     Transaction.deleted_at.is_(None),
                 )
             )
             uncat_spent_map[(r_start, r_end)] = float(row.scalar() or 0)
 
-        carried_over = await self._carried_over(result)
+        carried_over = await self._carried_over(result, account_ids)
         enriched = []
         for budget, start, end in result:
             if budget.category_id:
@@ -260,6 +267,9 @@ class BudgetService:
                 "category_icon": cat_icon,
                 "category_color": cat_color,
                 "amount": float(budget.amount),
+                "currency": currency,
+                "period_start": start.isoformat(),
+                "period_end": (end - timedelta(days=1)).isoformat(),
                 "period": budget.period,
                 "start_date": budget.start_date.isoformat() if budget.start_date else None,
                 "end_date": budget.end_date.isoformat() if budget.end_date else None,

@@ -1,15 +1,18 @@
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, and_, Integer
+from sqlalchemy import select, func, and_, or_, Integer
 from app.models.transaction import Transaction
 from app.models.category import Category
 from app.models.account import Account
 from app.models.bill import Bill
+from app.models.recurring import RecurringTransaction
 from app.services.ledger import balance_effects
+from app.services.one_currency import accounts_in_one_currency, is_open
 from app.services.splits import LINE_AMOUNT, LINE_CATEGORY, by_category
 from app.services.card_statement import card_statement, has_statement, last_closing_date
 from app.services.recurring_service import RecurringService
 from datetime import date, datetime, timedelta, timezone
 from collections import defaultdict
+from dataclasses import dataclass
 from typing import Optional, List, Dict, Any
 import math
 from app.core.currency import CURRENCY_SYMBOLS
@@ -34,6 +37,44 @@ def split_balance(account_type: str, balance: float) -> tuple[float, float]:
     return balance, 0.0
 
 
+@dataclass
+class Plan:
+    """Known future movements, before deciding which accounts they matter to."""
+    today: date
+    until: date
+    accounts: list
+    transactions: list  # dated today or later
+    recurring: list
+    occurrences: list  # (day, recurring item)
+    bills: list  # unpaid, overdue ones included
+
+    def bills_left(self) -> list:
+        """Unpaid bills that no recurring item or scheduled transaction already covers."""
+        covered = {t.bill_id for t in self.transactions if t.bill_id and t.date.date() > self.today}
+        return [b for b in self.bills if not b.recurring_id and b.id not in covered]
+
+    def scheduled(self) -> list:
+        """Future transactions entered by hand."""
+        return [t for t in self.transactions
+                if self.today < t.date.date() <= self.until and not t.recurring_id]
+
+
+@dataclass
+class CashEvent:
+    day: date
+    amount: float  # positive brings cash in
+    label: str
+    kind: str  # income, expense, transfer or bill
+    item: Any = None  # what causes it
+
+
+@dataclass
+class CashPlan:
+    opening_balance: float
+    liabilities: float
+    events: List[CashEvent]
+
+
 class AnalysisService:
     def __init__(self, db: AsyncSession):
         self.db = db
@@ -52,7 +93,7 @@ class AnalysisService:
                 bal -= float(balance_effects(t).get(account.id, 0))
         return bal
 
-    async def get_period_analysis(self, user_id: str, period: str, year: int, month: int = None, quarter: int = None, account_id: str = None, category_id: str = None, currency: str = "USD") -> dict:
+    async def get_period_analysis(self, user_id: str, period: str, year: int, month: int = None, quarter: int = None, account_id: str = None, category_id: str = None, currency: str = None) -> dict:
         if period == "monthly" and month:
             start = date(year, month, 1)
             if month == 12:
@@ -78,10 +119,13 @@ class AnalysisService:
 
         return await self._analyze_period(user_id, start, end, account_id, category_id, currency)
 
-    async def _analyze_period(self, user_id: str, start: date, end: date, account_id: str = None, category_id: str = None, currency: str = "USD") -> dict:
-        base_where = [Transaction.user_id == user_id, Transaction.date >= start, Transaction.date < end]
+    async def _analyze_period(self, user_id: str, start: date, end: date, account_id: str = None, category_id: str = None, currency: str = None) -> dict:
         if account_id:
-            base_where.append(Transaction.account_id == account_id)
+            account_ids = [account_id]
+        else:
+            currency, accounts, _ = await accounts_in_one_currency(self.db, user_id, currency)
+            account_ids = [a.id for a in accounts]
+        base_where = [Transaction.user_id == user_id, Transaction.date >= start, Transaction.date < end, Transaction.account_id.in_(account_ids)]
         if category_id:
             base_where.append(LINE_CATEGORY == category_id)
 
@@ -89,9 +133,9 @@ class AnalysisService:
         expenses = await self._sum_with_filter(base_where + [Transaction.type == "expense"])
         count = await self._count_with_filter(base_where + [Transaction.type != "transfer"])
 
-        cat_breakdown = await self._category_breakdown(user_id, start, end, account_id)
-        trends = await self._trends(user_id, start, end, account_id)
-        merchants = await self._top_merchants(user_id, start, end)
+        cat_breakdown = await self._category_breakdown(user_id, start, end, account_ids=account_ids)
+        trends = await self._trends(user_id, start, end, account_ids)
+        merchants = await self._top_merchants(user_id, start, end, account_ids)
 
         net = float(income) - float(expenses)
         savings_rate = round((net / float(income) * 100), 1) if float(income) > 0 else 0
@@ -106,7 +150,7 @@ class AnalysisService:
             "transaction_count": count,
             "category_breakdown": cat_breakdown,
             "trends": trends,
-            "top_merchants": merchants[:10],
+            "top_merchants": merchants,
             "insights": self._generate_insights(float(income), float(expenses), net, cat_breakdown, currency),
         }
 
@@ -120,10 +164,10 @@ class AnalysisService:
         result = await self.db.execute(query)
         return result.scalar() or 0
 
-    async def _category_breakdown(self, user_id: str, start: date, end: date, account_id: str = None) -> list:
+    async def _category_breakdown(self, user_id: str, start: date, end: date, account_ids: list[str] = None) -> list:
         where = [Transaction.user_id == user_id, Transaction.date >= start, Transaction.date < end, Transaction.type == "expense", Transaction.deleted_at.is_(None)]
-        if account_id:
-            where.append(Transaction.account_id == account_id)
+        if account_ids is not None:
+            where.append(Transaction.account_id.in_(account_ids))
         query = by_category(select(
             LINE_CATEGORY.label("category_id"),
             func.coalesce(func.sum(LINE_AMOUNT), 0).label("amount"),
@@ -161,7 +205,7 @@ class AnalysisService:
             })
         return sorted(breakdown, key=lambda x: x["amount"], reverse=True)
 
-    async def _trends(self, user_id: str, start: date, end: date, account_id: str = None) -> list:
+    async def _trends(self, user_id: str, start: date, end: date, account_ids: list[str]) -> list:
         import asyncio
         intervals = []
         current = start
@@ -180,10 +224,12 @@ class AnalysisService:
             intervals.append((current, next_d, label))
             current = next_d
 
+        mine = [Transaction.user_id == user_id, Transaction.account_id.in_(account_ids)]
+
         async def _fetch_interval(cur: date, nxt: date):
-            inc = await self._sum_with_filter([Transaction.user_id == user_id, Transaction.date >= cur, Transaction.date < nxt, Transaction.type == "income"])
-            exp = await self._sum_with_filter([Transaction.user_id == user_id, Transaction.date >= cur, Transaction.date < nxt, Transaction.type == "expense"])
-            cnt = await self._count_with_filter([Transaction.user_id == user_id, Transaction.date >= cur, Transaction.date < nxt, Transaction.type != "transfer"])
+            inc = await self._sum_with_filter([*mine, Transaction.date >= cur, Transaction.date < nxt, Transaction.type == "income"])
+            exp = await self._sum_with_filter([*mine, Transaction.date >= cur, Transaction.date < nxt, Transaction.type == "expense"])
+            cnt = await self._count_with_filter([*mine, Transaction.date >= cur, Transaction.date < nxt, Transaction.type != "transfer"])
             return cur, inc, exp, cnt
 
         results = await asyncio.gather(*[_fetch_interval(s, e) for s, e, _ in intervals])
@@ -200,21 +246,33 @@ class AnalysisService:
             })
         return trends
 
-    async def _top_merchants(self, user_id: str, start: date, end: date) -> list:
-        query = select(
-            Transaction.merchant,
-            func.coalesce(func.sum(Transaction.amount), 0).label("total"),
-            func.count(Transaction.id).label("count"),
-        ).where(
-            Transaction.user_id == user_id,
-            Transaction.date >= start,
-            Transaction.date < end,
-            Transaction.merchant.isnot(None),
-            Transaction.merchant != "",
-            Transaction.deleted_at.is_(None),
-        ).group_by(Transaction.merchant).order_by(func.sum(Transaction.amount).desc()).limit(10)
-        result = await self.db.execute(query)
-        return [{"merchant": r.merchant, "total": round(float(r.total), 2), "count": r.count} for r in result.all()]
+    async def _top_merchants(self, user_id: str, start: date, end: date, account_ids: list[str], limit: int = 10, purchases_only: bool = False) -> list:
+        """Where the most was spent. Income and transfers don't count; bills and repeating payments can be left out too."""
+        name = func.trim(func.coalesce(func.nullif(func.trim(Transaction.merchant), ""), Transaction.description, ""))
+        where = [
+            Transaction.user_id == user_id, Transaction.type == "expense", Transaction.deleted_at.is_(None),
+            Transaction.date >= start, Transaction.date < end, Transaction.account_id.in_(account_ids), name != "",
+        ]
+        if purchases_only:
+            # Also when typed in by hand, so rent never tops the list.
+            where += [Transaction.recurring_id.is_(None), Transaction.bill_id.is_(None)]
+            for model, title in ((RecurringTransaction, RecurringTransaction.description), (Bill, Bill.name)):
+                planned = select(func.lower(func.trim(title))).where(model.user_id == user_id, model.deleted_at.is_(None), title.is_not(None))
+                where.append(func.lower(name).not_in(planned))
+        rows = await self.db.execute(
+            select(func.lower(name).label("key"), func.max(name).label("merchant"), Category.icon, Category.color,
+                   func.sum(Transaction.amount).label("total"), func.count(Transaction.id).label("count"))
+            .outerjoin(Category, Category.id == Transaction.category_id)
+            .where(*where).group_by(func.lower(name), Category.id, Category.icon, Category.color)
+            .order_by(func.sum(Transaction.amount).desc())
+        )
+        found: Dict[str, dict] = {}
+        # Biggest first, so a merchant looks like the category most was spent in.
+        for r in rows.all():
+            m = found.setdefault(r.key, {"merchant": r.merchant, "icon": r.icon, "color": r.color, "total": 0.0, "count": 0})
+            m["total"] = round(m["total"] + float(r.total), 2)
+            m["count"] += r.count
+        return sorted(found.values(), key=lambda m: -m["total"])[:limit]
 
     def _generate_insights(self, income: float, expenses: float, net: float, breakdown: list, currency: str = "USD") -> list:
         insights = []
@@ -241,7 +299,7 @@ class AnalysisService:
 
         monthly_income_coro = self._sum_with_filter([Transaction.user_id == user_id, Transaction.date >= month_start, Transaction.date < month_end, Transaction.type == "income"])
         monthly_expenses_coro = self._sum_with_filter([Transaction.user_id == user_id, Transaction.date >= month_start, Transaction.date < month_end, Transaction.type == "expense"])
-        cat_breakdown_coro = self._category_breakdown(user_id, month_start, month_end, None)
+        cat_breakdown_coro = self._category_breakdown(user_id, month_start, month_end)
         from app.models.account import Account
         from app.services.account_service import AccountService
         acct_service = AccountService(self.db)
@@ -291,48 +349,57 @@ class AnalysisService:
             "spending_by_category": cat_breakdown,
         }
 
-    async def get_net_worth_trend(self, user_id: str, months: int = 12) -> dict:
-        today = date.today()
-        ends = []
-        y, m = today.year, today.month
-        for _ in range(max(1, months)):
-            nxt = date(y + 1, 1, 1) if m == 12 else date(y, m + 1, 1)
-            ends.append(nxt - timedelta(days=1))
-            m -= 1
-            if m == 0:
-                m = 12
-                y -= 1
-        ends.sort()
+    async def get_net_worth_trend(self, user_id: str, months: int = 12, preferred: str = None) -> dict:
+        """Net worth at the end of each month, today for this one, in one currency.
 
-        acct_result = await self.db.execute(
-            select(Account).where(Account.user_id == user_id, Account.deleted_at.is_(None))
-        )
-        accounts = list(acct_result.scalars().all())
-        txn_result = await self.db.execute(
-            select(Transaction).where(Transaction.user_id == user_id, Transaction.deleted_at.is_(None))
-        )
+        It starts at the balances from just before the first thing on record.
+        """
+        today = date.today()
+        currency, accounts, others = await accounts_in_one_currency(self.db, user_id, preferred)
+        accounts = [a for a in accounts if is_open(a)]
+        result = {"months": months, "currency": currency, "other_currencies": others, "series": [], "accounts": []}
+        if not accounts:
+            return result
+
         by_acct = defaultdict(list)
+        first_day = min(a.created_at.date() for a in accounts)
+        ids = [a.id for a in accounts]
+        txn_result = await self.db.execute(
+            select(Transaction).where(
+                Transaction.user_id == user_id, Transaction.deleted_at.is_(None),
+                or_(Transaction.account_id.in_(ids), Transaction.to_account_id.in_(ids)),
+            )
+        )
         for t in txn_result.scalars().all():
+            first_day = min(first_day, t.date.date())
             for affected_id in balance_effects(t):
                 by_acct[affected_id].append(t)
 
+        # One month more than asked for, so the first one has a change too.
+        ends = [today]
+        while len(ends) <= months and ends[0] >= first_day.replace(day=1):
+            ends.insert(0, ends[0].replace(day=1) - timedelta(days=1))
         series = []
         for end in ends:
-            assets = 0.0
-            liabilities = 0.0
+            assets = liabilities = 0.0
             for a in accounts:
-                b = self._balance_as_of(a, by_acct.get(a.id, []), end)
-                owned, owed = split_balance(a.type, b)
+                owned, owed = split_balance(a.type, self._balance_as_of(a, by_acct[a.id], end))
                 assets += owned
                 liabilities += owed
+            net_worth = round(assets - liabilities, 2)
             series.append({
                 "month": end.strftime("%Y-%m"),
                 "label": end.strftime("%b %Y"),
-                "net_worth": round(assets - liabilities, 2),
+                "net_worth": net_worth,
                 "assets": round(assets, 2),
                 "liabilities": round(liabilities, 2),
+                "change": round(net_worth - series[-1]["net_worth"], 2) if series else None,
             })
-        return {"months": months, "series": series}
+        result["series"] = series[-months:]
+        result["accounts"] = sorted(
+            ({"id": a.id, "name": a.name, "type": a.type, "balance": round(self._balance_as_of(a, by_acct[a.id], today), 2)} for a in accounts),
+            key=lambda a: -a["balance"])
+        return result
 
     async def get_calendar(self, user_id: str, year: int, month: int) -> dict:
         import calendar as cal
@@ -375,6 +442,107 @@ class AnalysisService:
         day_list = [days.get(d, {"day": d, "income": 0.0, "expense": 0.0, "count": 0}) for d in range(1, num_days + 1)]
         return {"year": year, "month": month, "days": day_list, "bills": bills}
 
+    async def load_plan(self, user_id: str, today: date, until: date) -> "Plan":
+        """Everything already known about the user's money from today to `until`."""
+        from app.models.recurring import RecurringTransaction
+
+        accounts = await self.db.execute(
+            select(Account).where(Account.user_id == user_id, Account.deleted_at.is_(None))
+        )
+        # Older transactions are already in the balances.
+        transactions = await self.db.execute(
+            select(Transaction).where(Transaction.user_id == user_id, Transaction.deleted_at.is_(None), Transaction.date >= today)
+        )
+        recurring = list((await self.db.execute(
+            select(RecurringTransaction).where(
+                RecurringTransaction.user_id == user_id,
+                RecurringTransaction.deleted_at.is_(None),
+                RecurringTransaction.is_active.is_(True),
+            )
+        )).scalars().all())
+        bills = await self.db.execute(
+            select(Bill).where(
+                Bill.user_id == user_id,
+                Bill.deleted_at.is_(None),
+                Bill.is_paid.is_(False),
+                Bill.due_date <= until,
+            ).order_by(Bill.due_date)
+        )
+        return Plan(
+            today=today,
+            until=until,
+            accounts=list(accounts.scalars().all()),
+            transactions=list(transactions.scalars().all()),
+            recurring=recurring,
+            # next_date is the next occurrence not yet written as a transaction,
+            # so there is no overlap with materialised rows.
+            occurrences=[(day, item) for item in recurring for day in self._occurrences(item, today, until)],
+            bills=list(bills.scalars().all()),
+        )
+
+    async def cash_plan(self, plan: "Plan", accounts: list) -> "CashPlan":
+        """What the plan does to the spendable cash in `accounts`."""
+        today = plan.today
+        by_acct = defaultdict(list)
+        for t in plan.transactions:
+            for affected_id in balance_effects(t):
+                by_acct[affected_id].append(t)
+
+        opening_balance = 0.0
+        liabilities = 0.0
+        liquid_ids = set()
+        for a in accounts:
+            bal = self._balance_as_of(a, by_acct.get(a.id, []), today)
+            if a.type in LIQUID_ACCOUNT_TYPES:
+                liquid_ids.add(a.id)
+                opening_balance += bal
+            else:
+                liabilities += split_balance(a.type, bal)[1]
+
+        # The last day each card's spending is covered by a planned payment.
+        account_ids = {a.id for a in accounts}
+        card_ids = {a.id for a in accounts if a.type in LIABILITY_ACCOUNT_TYPES}
+        planned = [(r, r.end_date or date.max) for r in plan.recurring] + [(t, t.date.date()) for t in plan.transactions]
+        paid_until: Dict[str, date] = {}
+        for payment, until in planned:
+            if payment.type == "transfer" and payment.to_account_id in card_ids:
+                paid_until[payment.to_account_id] = max(until, paid_until.get(payment.to_account_id, date.min))
+
+        def cash_change(item, day: date) -> float:
+            if item.type == "transfer":
+                # Only what enters or leaves spendable cash: moving money from
+                # checking to savings changes nothing, paying a card does.
+                return float(sum(v for k, v in balance_effects(item).items() if k in liquid_ids))
+            if item.account_id not in account_ids:
+                return 0.0
+            if day <= paid_until.get(item.account_id, date.min):
+                return 0.0
+            amount = float(item.amount or 0)
+            return amount if item.type == "income" else -amount
+
+        events: List[CashEvent] = []
+
+        # 1. Recurring.
+        for day, item in plan.occurrences:
+            if signed := cash_change(item, day):
+                events.append(CashEvent(day, signed, item.description or "Recurring", item.type, item))
+        for day, item, amount in await self.amount_due_payments(plan):
+            if item.account_id in liquid_ids:
+                events.append(CashEvent(day, -amount, item.description or "Card payment", "transfer", item))
+
+        # 2. Unpaid bills.
+        for b in plan.bills_left():
+            if b.due_date >= today:
+                events.append(CashEvent(b.due_date, -float(b.amount or 0), b.name, "bill", b))
+
+        # 3. Hand-scheduled future transactions. Recurring-linked rows are
+        #    excluded because item 1 already projects them.
+        for t in plan.scheduled():
+            if signed := cash_change(t, t.date.date()):
+                events.append(CashEvent(t.date.date(), signed, t.description or t.merchant or "Scheduled", t.type, t))
+
+        return CashPlan(opening_balance, liabilities, events)
+
     async def get_cashflow_projection(
         self,
         user_id: str,
@@ -392,8 +560,8 @@ class AnalysisService:
            (those are dated today or earlier and stay in the opening balance).
         2. Unpaid bills due inside the window, minus any bill already covered
            by a future-dated transaction or by a recurring item.
-        3. Future-dated transactions that are neither recurring nor bill
-           linked -- i.e. things the user has scheduled by hand.
+        3. Future-dated transactions that are not from a recurring item, such
+           as a payment already scheduled for a bill.
 
         Spending on a card is left out while a payment to that card is planned:
         the payment is what takes the cash. Without one it counts when it
@@ -406,110 +574,14 @@ class AnalysisService:
         today = date.today()
         horizon_end = today + timedelta(days=days)
 
-        acct_stmt = select(Account).where(Account.user_id == user_id, Account.deleted_at.is_(None))
-        all_accounts = list((await self.db.execute(acct_stmt)).scalars().all())
-        accounts = [a for a in all_accounts if not account_id or a.id == account_id]
-
-        txn_result = await self.db.execute(
-            select(Transaction).where(Transaction.user_id == user_id, Transaction.deleted_at.is_(None))
-        )
-        transactions = list(txn_result.scalars().all())
-        by_acct = defaultdict(list)
-        for t in transactions:
-            for affected_id in balance_effects(t):
-                by_acct[affected_id].append(t)
-
-        opening_balance = 0.0
-        liabilities = 0.0
-        liquid_ids = set()
-        for a in accounts:
-            bal = self._balance_as_of(a, by_acct.get(a.id, []), today)
-            if a.type in LIQUID_ACCOUNT_TYPES:
-                liquid_ids.add(a.id)
-                opening_balance += bal
-            else:
-                liabilities += split_balance(a.type, bal)[1]
-
-        from app.models.recurring import RecurringTransaction
-
-        rec_result = await self.db.execute(
-            select(RecurringTransaction).where(
-                RecurringTransaction.user_id == user_id,
-                RecurringTransaction.deleted_at.is_(None),
-                RecurringTransaction.is_active.is_(True),
-            )
-        )
-        recurring = list(rec_result.scalars().all())
-
-        # The last day each card's spending is covered by a planned payment.
-        card_ids = {a.id for a in accounts if a.type in LIABILITY_ACCOUNT_TYPES}
-        planned = [(r, r.end_date or date.max) for r in recurring] + [(t, t.date.date()) for t in transactions]
-        paid_until: Dict[str, date] = {}
-        for payment, until in planned:
-            if payment.type == "transfer" and payment.to_account_id in card_ids:
-                paid_until[payment.to_account_id] = max(until, paid_until.get(payment.to_account_id, date.min))
-
-        def cash_change(item, day: date) -> float:
-            if item.type == "transfer":
-                # Only what enters or leaves spendable cash: moving money from
-                # checking to savings changes nothing, paying a card does.
-                return float(sum(v for k, v in balance_effects(item).items() if k in liquid_ids))
-            if account_id and item.account_id != account_id:
-                return 0.0
-            if day <= paid_until.get(item.account_id, date.min):
-                return 0.0
-            amount = float(item.amount or 0)
-            return amount if item.type == "income" else -amount
-
-        # (date, signed amount, label, kind)
-        events: List[tuple] = []
-
-        # 1. Recurring. next_date is the next occurrence not yet written as a
-        #    transaction, so there is no overlap with materialised rows.
-        occurrences = [(day, item) for item in recurring for day in self._occurrences(item, today, horizon_end)]
-        for day, item in occurrences:
-            if signed := cash_change(item, day):
-                events.append((day, signed, item.description or "Recurring", "recurring"))
-        cards = {a.id: (a, self._balance_as_of(a, by_acct.get(a.id, []), today)) for a in all_accounts if has_statement(a)}
-        for day, item, amount in await self._amount_due_payments(occurrences, transactions, cards, today):
-            if item.account_id in liquid_ids:
-                events.append((day, -amount, item.description or "Card payment", "recurring"))
-
-        # Bills already represented by a future-dated transaction.
-        bills_covered = {t.bill_id for t in transactions if t.bill_id and t.date.date() > today}
-
-        # 2. Unpaid bills in the window.
-        bill_result = await self.db.execute(
-            select(Bill).where(
-                Bill.user_id == user_id,
-                Bill.deleted_at.is_(None),
-                Bill.is_paid.is_(False),
-                Bill.due_date >= today,
-                Bill.due_date <= horizon_end,
-            )
-        )
-        for b in bill_result.scalars().all():
-            if b.recurring_id:
-                continue  # already covered by the recurring expansion
-            if b.id in bills_covered:
-                continue  # a scheduled transaction already pays this bill
-            events.append((b.due_date, -float(b.amount or 0), b.name, "bill"))
-
-        # 3. Hand-scheduled future transactions. Recurring-linked rows are
-        #    excluded because item 1 already projects them.
-        for t in transactions:
-            tdate = t.date.date()
-            if tdate <= today or tdate > horizon_end:
-                continue
-            if t.recurring_id or t.bill_id:
-                continue
-            if signed := cash_change(t, tdate):
-                events.append((tdate, signed, t.description or t.merchant or "Scheduled", "scheduled"))
+        plan = await self.load_plan(user_id, today, horizon_end)
+        cash = await self.cash_plan(plan, [a for a in plan.accounts if not account_id or a.id == account_id])
+        opening_balance, liabilities, events = cash.opening_balance, cash.liabilities, cash.events
 
         # Bucket into daily or weekly steps.
         by_day = defaultdict(float)
-        for d, signed, _label, _kind in events:
-            by_day[d] += signed
+        for event in events:
+            by_day[event.day] += event.amount
 
         buckets, running, lowest = self._build_buckets(by_day, opening_balance, today, days, horizon_end)
 
@@ -540,6 +612,15 @@ class AnalysisService:
             found.append(day)
             day = rec_service.calculate_next_date(day, item.frequency, item.interval_value or 1, item.anchor_day)
         return found
+
+    async def amount_due_payments(self, plan: "Plan") -> List[tuple]:
+        """(day, item, amount) for the plan's recurring payments of a card's amount due."""
+        by_acct = defaultdict(list)
+        for t in plan.transactions:
+            for affected_id in balance_effects(t):
+                by_acct[affected_id].append(t)
+        cards = {a.id: (a, self._balance_as_of(a, by_acct.get(a.id, []), plan.today)) for a in plan.accounts if has_statement(a)}
+        return await self._amount_due_payments(plan.occurrences, plan.transactions, cards, plan.today)
 
     async def _amount_due_payments(self, occurrences, transactions, cards: dict, today: date) -> List[tuple]:
         """(day, item, amount) for recurring payments of a card's amount due.

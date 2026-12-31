@@ -17,6 +17,13 @@ async def list_alerts(unread_only: bool = Query(False), limit: int = Query(50), 
     return await service.get_alerts(user.id, unread_only, limit)
 
 
+@router.post("/read-all")
+async def mark_all_read(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    count = await AlertService(db).mark_all_read(user.id)
+    await notify_alerts_updated(user.id)
+    return {"count": count}
+
+
 @router.post("/{alert_id}/read")
 async def mark_read(alert_id: str, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     service = AlertService(db)
@@ -36,7 +43,11 @@ async def dismiss_alert(alert_id: str, user: User = Depends(get_current_user), d
 @router.get("/preferences", response_model=List[AlertPreferenceResponse])
 async def get_preferences(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     service = AlertService(db)
-    return await service.get_preferences(user.id)
+    found = [AlertPreferenceResponse.model_validate(p) for p in await service.get_preferences(user.id)]
+    for pref in found:
+        if pref.alert_type == "account_low":
+            pref.default_threshold = service.low_balance((user.settings or {}).get("currency", "USD"))
+    return found
 
 
 @router.put("/preferences/{alert_type}", response_model=AlertPreferenceResponse)

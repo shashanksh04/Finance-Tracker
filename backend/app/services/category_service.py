@@ -1,12 +1,14 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from app.models.category import Category
 from app.models.transaction import Transaction
 from app.schemas.category import CategoryCreate, CategoryUpdate
 from fastapi import HTTPException, status
 from app.services.categorization_service import CategorizationService
+from app.services.one_currency import accounts_in_one_currency
 from app.services.ownership import require_owned_category
+from app.services.splits import LINE_AMOUNT, LINE_CATEGORY, by_category
 from app.services.updates import apply_changes
 
 class CategoryService:
@@ -50,6 +52,20 @@ class CategoryService:
             "page_size": len(items) if items else 1,
             "total_pages": 1,
         }
+
+    async def month_totals(self, user_id: str, preferred: str | None) -> dict:
+        """What each category came to this month so far, in one currency."""
+        today = date.today()
+        currency, accounts, _ = await accounts_in_one_currency(self.db, user_id, preferred)
+        rows = await self.db.execute(
+            by_category(select(LINE_CATEGORY.label("category_id"), func.sum(LINE_AMOUNT).label("total"), func.count(Transaction.id.distinct()).label("count")))
+            .where(
+                Transaction.user_id == user_id, Transaction.deleted_at.is_(None), Transaction.type.in_(("income", "expense")),
+                Transaction.account_id.in_([a.id for a in accounts]), LINE_CATEGORY.is_not(None),
+                Transaction.date >= today.replace(day=1), Transaction.date < today + timedelta(days=1),
+            ).group_by(LINE_CATEGORY)
+        )
+        return {"currency": currency, "totals": {r.category_id: {"amount": round(float(r.total), 2), "count": r.count} for r in rows.all()}}
 
     async def get_by_id(self, user_id: str, category_id: str) -> Category:
         result = await self.db.execute(

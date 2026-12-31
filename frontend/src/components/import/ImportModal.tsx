@@ -1,313 +1,220 @@
-import { useState, useRef, useCallback } from 'react';
-import { Upload, FileSpreadsheet, FileText, X, ChevronRight, Check, AlertTriangle, Download } from 'lucide-react';
-import { importApi } from '../../services/api';
-import { cn } from '../../utils/format';
-import { useAuthStore } from '../../store/authStore';
+import { useEffect, useId, useRef, useState } from 'react';
+import { AlertCircle, Check, Upload } from 'lucide-react';
+import { accountsApi, importApi, toList } from '../../services/api';
+import type { Account } from '../../types';
+import { cn, formatCurrency, formatDay, getErrorMessage } from '../../utils/format';
+import { Modal } from '../ui/Modal';
 
-type Step = 'upload' | 'mapping' | 'preview' | 'result';
+const FIELDS = [
+  ['date', 'Date'], ['amount', 'Amount'], ['description', 'Description'], ['type', 'Money in or out'],
+  ['category', 'Category'], ['account', 'Account'], ['merchant', 'Store'],
+] as const;
+type Mapping = Partial<Record<(typeof FIELDS)[number][0] | 'forced_type', string | null>>;
 
-interface PreviewRow {
+interface Row {
   row_number: number;
-  date?: string;
-  amount?: number;
-  description?: string;
-  type?: string;
-  category?: string;
-  account?: string;
-  merchant?: string;
+  date?: string | null;
+  amount?: number | null;
+  description?: string | null;
+  type?: string | null;
+  category?: string | null;
+  account?: string | null;
+  merchant?: string | null;
   errors: string[];
 }
+interface Preview { total_rows: number; error_rows: number; columns: string[]; rows: Row[]; detected_mapping?: Mapping | null; positive_amounts: 'income' | 'expense' }
+interface Result { imported: number; skipped: number; errors: string[] }
 
-interface ColumnMapping {
-  date?: string;
-  amount?: string;
-  description?: string;
-  type?: string;
-  category?: string;
-  account?: string;
-  merchant?: string;
-}
+type Step = 'file' | 'columns' | 'check' | 'done';
+const TITLES: Record<Step, string> = { file: 'Import transactions', columns: 'Match the columns', check: 'Check before importing', done: 'Import finished' };
+const STEPS: Step[] = ['file', 'columns', 'check'];
+const HINT = 'text-[15px] text-surface-600 dark:text-surface-400';
+const rows = (n: number) => `${n.toLocaleString()} ${n === 1 ? 'row' : 'rows'}`;
+/** The server starts each problem with its row number, which the list already shows. */
+const problem = (text: string) => text.replace(/^Row \d+: /, '');
 
-const FIELD_LABELS: Record<string, string> = {
-  date: 'Date',
-  amount: 'Amount',
-  description: 'Description',
-  type: 'Type (income/expense)',
-  category: 'Category',
-  account: 'Account',
-  merchant: 'Merchant',
-};
-
+/** Bring in a bank's CSV or Excel file: pick it, match its columns, check the rows, import. */
 export function ImportModal({ onClose }: { onClose: () => void }) {
-  const [step, setStep] = useState<Step>('upload');
+  const id = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const [step, setStep] = useState<Step>('file');
   const [file, setFile] = useState<File | null>(null);
-  const [bankName, setBankName] = useState<string>('');
-  const [columns, setColumns] = useState<string[]>([]);
-  const [mapping, setMapping] = useState<ColumnMapping>({});
-  const [preview, setPreview] = useState<PreviewRow[]>([]);
-  const [result, setResult] = useState<{ imported: number; skipped: number; errors: string[]; total_rows: number } | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [accountId, setAccountId] = useState('');
+  const [mapping, setMapping] = useState<Mapping>({});
+  const [positive, setPositive] = useState<'income' | 'expense'>('expense');
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [result, setResult] = useState<Result | null>(null);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [dragOver, setDragOver] = useState(false);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const { user } = useAuthStore();
+  const [over, setOver] = useState(false);
 
-  const handleFile = useCallback(async (f: File) => {
-    if (!f.name.match(/\.(csv|txt|xlsx|xls)$/i)) {
-      setError('Please select a CSV or Excel file (.csv, .xlsx, .xls)');
-      return;
-    }
+  useEffect(() => {
+    accountsApi.getAll().then(({ data }) => {
+      const list: Account[] = toList(data);
+      setAccounts(list);
+      setAccountId((list.find((a) => a.type === 'checking') || list[0])?.id || '');
+    }).catch((err) => setError(getErrorMessage(err, 'Could not load your accounts')));
+  }, []);
+
+  const run = async (work: () => Promise<void>, fallback: string) => {
+    setBusy(true);
     setError('');
-    setFile(f);
-    setLoading(true);
-    try {
-      const { data } = await importApi.preview(f, { 
-        bank_name: bankName,
-        skip_first_row: true,
-        create_missing_accounts: true,
-        create_missing_categories: true,
-      });
-      setColumns(data.columns || []);
+    try { await work(); } catch (err) { setError(getErrorMessage(err, fallback)); } finally { setBusy(false); }
+  };
+  const options = {
+    column_mapping: mapping, positive_amounts: positive, default_account_id: accountId || null, skip_first_row: true,
+    create_missing_accounts: true, create_missing_categories: true,
+  };
+
+  const open = (picked: File) => {
+    if (!/\.(csv|txt|xlsx)$/i.test(picked.name)) { setError('Choose a CSV or Excel (.xlsx) file'); return; }
+    run(async () => {
+      const { data } = await importApi.preview(picked, { skip_first_row: true });
+      if (!data.total_rows) { setError('That file has no rows to import'); return; }
+      setFile(picked);
+      setPreview(data);
       setMapping(data.detected_mapping || {});
-      setPreview(data.rows || []);
-      setStep('mapping');
-    } catch {
-      setError('Failed to preview file. Check the backend is running.');
-    } finally {
-      setLoading(false);
-    }
-  }, [bankName]);
-
-  const handleExecute = async () => {
-    if (!file) return;
-    setLoading(true);
-    try {
-      const { data } = await importApi.execute(file, {
-        bank_name: bankName,
-        column_mapping: mapping,
-        skip_first_row: true,
-        create_missing_accounts: true,
-        create_missing_categories: true,
-      });
-      setResult(data);
-      setStep('result');
-    } catch {
-      setError('Import failed. Check your file format and try again.');
-    } finally {
-      setLoading(false);
-    }
+      setPositive(data.positive_amounts);
+      setStep('columns');
+    }, 'Could not read that file');
   };
 
-  const handleDrop = useCallback((e: React.DragEvent) => {
+  const check = (e: React.FormEvent) => {
     e.preventDefault();
-    setDragOver(false);
-    const f = e.dataTransfer.files[0];
-    if (f) handleFile(f);
-  }, [handleFile]);
-
-  const updateMapping = (field: string, value: string) => {
-    const newMapping = { ...mapping } as ColumnMapping & Record<string, string | undefined>;
-    if (value === '') {
-      delete newMapping[field as keyof ColumnMapping];
-    } else {
-      (newMapping as Record<string, string | undefined>)[field] = value;
-    }
-    setMapping(newMapping);
+    if (!file) return;
+    run(async () => {
+      const { data } = await importApi.preview(file, options);
+      setPreview(data);
+      setStep('check');
+    }, 'Could not read that file');
   };
+
+  const importAll = () => file && run(async () => {
+    const { data } = await importApi.execute(file, options);
+    setResult(data);
+    setStep('done');
+  }, 'Could not import the file');
+
+  const back = (to: Step) => { setError(''); setStep(to); };
+  const account = accounts.find((a) => a.id === accountId);
+  // Only the signs tell which way the money went.
+  const signs = !mapping.forced_type && (!mapping.type || mapping.type === mapping.amount);
+  const shown = preview?.rows.length || 0;
+  const everyRowShown = shown === preview?.total_rows;
+  const ready = (preview?.total_rows || 0) - (preview?.error_rows || 0);
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-content max-w-3xl" onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-center justify-between p-6 border-b border-surface-200 dark:border-surface-700">
-          <h2 className="text-lg font-bold text-surface-900 dark:text-surface-100">
-            {step === 'upload' && 'Import Transactions'}
-            {step === 'mapping' && 'Column Mapping'}
-            {step === 'preview' && 'Review & Confirm'}
-            {step === 'result' && 'Import Complete'}
-          </h2>
-          <button onClick={onClose} className="p-2 hover:bg-surface-100 dark:hover:bg-surface-800 rounded-xl">
-            <X className="w-5 h-5 text-surface-500" />
+    <Modal isOpen onClose={onClose} title={TITLES[step]}>
+      {step !== 'done' && <p className="mb-3 text-sm font-semibold text-surface-500 dark:text-surface-400">Step {STEPS.indexOf(step) + 1} of {STEPS.length}</p>}
+
+      {step === 'file' && (
+        <>
+          <input ref={input} type="file" accept=".csv,.txt,.xlsx" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) open(f); }} />
+          <button type="button" disabled={busy} onClick={() => input.current?.click()}
+            onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
+            onDrop={(e) => { e.preventDefault(); setOver(false); const f = e.dataTransfer.files[0]; if (f) open(f); }}
+            className={cn('w-full flex flex-col items-center gap-2 px-5 py-10 rounded-2xl border-2 border-dashed text-center transition-colors',
+              over ? 'border-primary-500 bg-primary-50 dark:bg-primary-900/30' : 'border-surface-300 dark:border-surface-600 bg-surface-50 dark:bg-surface-800/50 hover:border-primary-500')}>
+            <Upload aria-hidden="true" className="w-8 h-8 text-primary-600 dark:text-primary-400" />
+            <span className="font-semibold">{busy ? 'Reading your file' : 'Choose a file, or drop it here'}</span>
+            <span className="text-sm text-surface-500 dark:text-surface-400">CSV or Excel (.xlsx), up to 10 MB. Download it from your bank's website.</span>
           </button>
-        </div>
+        </>
+      )}
 
-        <div className="p-6">
-          {/* Step indicator */}
-          <div className="flex items-center gap-2 mb-6">
-            {['upload', 'mapping', 'preview', 'result'].map((s, i) => (
-              <div key={s} className="flex items-center gap-2">
-                <div className={cn(
-                  'w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold',
-                  step === s ? 'bg-primary-500 text-white' :
-                  ['upload', 'mapping', 'preview', 'result'].indexOf(step) > i ? 'bg-emerald-500 text-white' :
-                  'bg-surface-200 dark:bg-surface-700 text-surface-500'
-                )}>
-                  {['upload', 'mapping', 'preview', 'result'].indexOf(step) > i ? <Check className="w-4 h-4" /> : i + 1}
+      {step === 'columns' && preview && (
+        <form onSubmit={check} className="space-y-4">
+          <p className={HINT}>We matched what we could in {file?.name}. Fix anything that's wrong.</p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {FIELDS.map(([field, label]) => {
+              const required = field === 'date' || field === 'amount';
+              return (
+                <div key={field}>
+                  <label htmlFor={`${id}-${field}`} className="input-label">{label}{!required && ' (optional)'}</label>
+                  <select id={`${id}-${field}`} value={mapping[field] || ''} required={required} className="select-field"
+                    onChange={(e) => setMapping((m) => ({ ...m, [field]: e.target.value || null, ...(field === 'type' && { forced_type: null }) }))}>
+                    <option value="">{required ? 'Choose a column' : 'Not in this file'}</option>
+                    {preview.columns.map((c) => <option key={c} value={c}>{c}</option>)}
+                  </select>
                 </div>
-                <span className={cn('text-xs font-medium hidden sm:inline', step === s ? 'text-surface-900 dark:text-surface-100' : 'text-surface-400')}>
-                  {s === 'upload' ? 'Upload' : s === 'mapping' ? 'Map Columns' : s === 'preview' ? 'Review' : 'Done'}
-                </span>
-                {i < 3 && <ChevronRight className="w-4 h-4 text-surface-300 dark:text-surface-600" />}
-              </div>
-            ))}
+              );
+            })}
           </div>
-
-          {/* Step: Upload */}
-          {step === 'upload' && (
+          {signs && (
             <div>
-              <p className="text-sm text-surface-500 dark:text-surface-400 mb-4">
-                Upload a CSV or Excel file with your transactions. We'll auto-detect the columns.
-              </p>
-              <div
-                onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
-                onDragLeave={() => setDragOver(false)}
-                onDrop={handleDrop}
-                onClick={() => inputRef.current?.click()}
-                className={cn(
-                  'border-2 border-dashed rounded-2xl p-10 text-center cursor-pointer transition-all',
-                  dragOver
-                    ? 'border-primary-500 bg-primary-50 dark:bg-primary-900/20'
-                    : 'border-surface-300 dark:border-surface-600 hover:border-primary-400 dark:hover:border-primary-500 bg-surface-50 dark:bg-surface-800/50',
+              <label htmlFor={`${id}-signs`} className="input-label">Amounts without a minus are</label>
+              <select id={`${id}-signs`} value={positive} onChange={(e) => setPositive(e.target.value as typeof positive)} className="select-field">
+                <option value="income">Money in, such as pay or a refund</option>
+                <option value="expense">Money out, such as a purchase</option>
+              </select>
+            </div>
+          )}
+          <div>
+            <label htmlFor={`${id}-into`} className="input-label">{mapping.account ? 'Rows without an account go to' : 'Import into'}</label>
+            <select id={`${id}-into`} value={accountId} onChange={(e) => setAccountId(e.target.value)} required={!mapping.account} className="select-field">
+              {accounts.length === 0 && <option value="">No accounts yet</option>}
+              {accounts.map((a) => <option key={a.id} value={a.id}>{a.name} ({a.currency})</option>)}
+            </select>
+            {accounts.length === 0 && !mapping.account && <p className="mt-1.5 text-sm text-red-600 dark:text-red-400">Add an account first, then import.</p>}
+          </div>
+          <div className="flex justify-end gap-3 pt-2">
+            <button type="button" onClick={() => back('file')} className="btn-secondary">Back</button>
+            <button type="submit" disabled={busy} className="btn-primary">Continue</button>
+          </div>
+        </form>
+      )}
+
+      {step === 'check' && preview && (
+        <>
+          <p className={HINT}>
+            {everyRowShown ? `${rows(shown)} found.` : `The first ${shown} of ${rows(preview.total_rows)}.`}
+            {preview.error_rows > 0 && ` ${rows(preview.error_rows)} can't be read and will be left out.`}
+            {' '}Importing also changes the account's balance.
+          </p>
+          <ul aria-label="Rows to import" className="mt-3 max-h-[42vh] overflow-y-auto divide-y divide-surface-200 dark:divide-surface-700 border-y border-surface-200 dark:border-surface-700">
+            {preview.rows.map((r) => (
+              <li key={r.row_number} className="flex items-center gap-3 py-2.5 pr-2">
+                <span className="flex-1 min-w-0">
+                  <span className="block font-semibold break-words line-clamp-2">{r.description || r.merchant || 'No description'}</span>
+                  {r.errors.length > 0
+                    ? <span className="block text-sm text-red-600 dark:text-red-400">Left out: {r.errors.map(problem).join(', ')}</span>
+                    : <span className="block text-sm text-surface-500 dark:text-surface-400">{[r.date ? formatDay(r.date) : 'No date, so today is used', r.category, r.account || account?.name].filter(Boolean).join(' · ')}</span>}
+                </span>
+                {r.amount != null && (
+                  <span className={cn('font-semibold tabular-nums whitespace-nowrap', r.type === 'income' && 'text-emerald-600 dark:text-emerald-400')}>
+                    {r.type === 'income' ? '+' : '−'}{r.account ? Math.abs(r.amount).toFixed(2) : formatCurrency(Math.abs(r.amount), account?.currency)}
+                  </span>
                 )}
-              >
-                <input ref={inputRef} type="file" accept=".csv,.txt,.xlsx,.xls" className="hidden" onChange={(e) => e.target.files?.[0] && handleFile(e.target.files[0])} />
-                <Upload className="w-10 h-10 text-surface-400 mx-auto mb-3" />
-                <p className="text-sm font-medium text-surface-700 dark:text-surface-300">Drag & drop your file here, or click to browse</p>
-                <p className="text-xs text-surface-400 mt-1">Supports .csv, .xlsx, .xls</p>
-              </div>
-              {loading && (
-                <div className="flex items-center justify-center gap-2 mt-4 text-sm text-surface-500">
-                  <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-primary-600" />
-                  Parsing file...
-                </div>
-              )}
-            </div>
-          )}
+              </li>
+            ))}
+          </ul>
+          <div className="flex justify-end gap-3 pt-5">
+            <button type="button" onClick={() => back('columns')} className="btn-secondary">Back</button>
+            <button type="button" onClick={importAll} disabled={busy || ready === 0} className="btn-primary">{busy ? 'Importing' : everyRowShown ? `Import ${rows(ready)}` : 'Import all'}</button>
+          </div>
+        </>
+      )}
 
-          {/* Step: Mapping */}
-          {step === 'mapping' && (
-            <div>
-              <p className="text-sm text-surface-500 dark:text-surface-400 mb-4">
-                We detected these columns. Adjust the mapping if needed — match each field to the correct column.
-              </p>
-              <div className="space-y-3 max-h-80 overflow-y-auto">
-                {Object.entries(FIELD_LABELS).map(([field, label]) => (
-                  <div key={field} className="flex items-center gap-3">
-                    <label className="text-sm font-medium text-surface-700 dark:text-surface-300 w-28 flex-shrink-0">{label}</label>
-                    <select
-                      value={(mapping as Record<string, string | undefined>)[field] || ''}
-                      onChange={(e) => updateMapping(field, e.target.value)}
-                      className="input-field flex-1"
-                    >
-                      <option value="">— Skip —</option>
-                      {columns.map((col) => (
-                        <option key={col} value={col}>{col}</option>
-                      ))}
-                    </select>
-                  </div>
-                ))}
-              </div>
-              <div className="flex justify-end gap-3 mt-6">
-                <button onClick={() => setStep('upload')} className="btn-secondary">Back</button>
-                <button onClick={() => setStep('preview')} className="btn-primary">Preview Data</button>
-              </div>
-            </div>
+      {step === 'done' && result && (
+        <div className="text-center">
+          <span className="inline-flex items-center justify-center w-14 h-14 rounded-full bg-primary-100 dark:bg-primary-900/50 text-primary-700 dark:text-primary-300"><Check aria-hidden="true" className="w-7 h-7" /></span>
+          <p className="mt-3 text-lg font-bold">{rows(result.imported)} imported</p>
+          {result.skipped > 0 && <p className={HINT}>{rows(result.skipped)} left out</p>}
+          {result.errors.length > 0 && (
+            <ul className="mt-4 max-h-40 overflow-y-auto text-left text-sm text-surface-600 dark:text-surface-400 space-y-1">
+              {result.errors.map((e, i) => <li key={i}>{e}</li>)}
+            </ul>
           )}
-
-          {/* Step: Preview */}
-          {step === 'preview' && (
-            <div>
-              <p className="text-sm text-surface-500 dark:text-surface-400 mb-4">
-                Showing {preview.length} rows. Review the data and confirm to import.
-              </p>
-              {preview.filter(r => r.errors.length > 0).length > 0 && (
-                <div className="flex items-start gap-2 p-3 bg-amber-50 dark:bg-amber-900/20 rounded-xl mb-4">
-                  <AlertTriangle className="w-4 h-4 text-amber-500 mt-0.5 flex-shrink-0" />
-                  <p className="text-xs text-amber-700 dark:text-amber-300">
-                    {preview.filter(r => r.errors.length > 0).length} rows have errors and will be skipped.
-                  </p>
-                </div>
-              )}
-              <div className="overflow-x-auto max-h-72 overflow-y-auto border border-surface-200 dark:border-surface-700 rounded-xl">
-                <table className="w-full text-xs">
-                  <thead className="bg-surface-50 dark:bg-surface-800 sticky top-0">
-                    <tr>
-                      <th className="px-3 py-2 text-left text-surface-500">#</th>
-                      <th className="px-3 py-2 text-left text-surface-500">Date</th>
-                      <th className="px-3 py-2 text-left text-surface-500">Description</th>
-                      <th className="px-3 py-2 text-right text-surface-500">Amount</th>
-                      <th className="px-3 py-2 text-left text-surface-500">Type</th>
-                      <th className="px-3 py-2 text-left text-surface-500">Category</th>
-                      <th className="px-3 py-2 text-left text-surface-500">Account</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {preview.map((row) => (
-                      <tr key={row.row_number} className={cn('border-t border-surface-100 dark:border-surface-800', row.errors.length > 0 ? 'bg-red-50 dark:bg-red-900/10' : '')}>
-                        <td className="px-3 py-2 text-surface-500">{row.row_number}</td>
-                        <td className="px-3 py-2 text-surface-700 dark:text-surface-300">{row.date || '-'}</td>
-                        <td className="px-3 py-2 text-surface-700 dark:text-surface-300 max-w-40 truncate">{row.description || '-'}</td>
-                        <td className="px-3 py-2 text-right font-mono text-surface-700 dark:text-surface-300">{row.amount?.toFixed(2) ?? '-'}</td>
-                        <td className="px-3 py-2">
-                          <span className={cn('badge', row.type === 'income' ? 'badge-success' : 'badge-warning')}>{row.type || '-'}</span>
-                        </td>
-                        <td className="px-3 py-2 text-surface-700 dark:text-surface-300">{row.category || '-'}</td>
-                        <td className="px-3 py-2 text-surface-700 dark:text-surface-300">{row.account || '-'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <div className="flex justify-between items-center mt-6">
-                <p className="text-sm text-surface-500">
-                  {preview.filter(r => r.errors.length === 0).length} valid / {preview.filter(r => r.errors.length > 0).length} with errors
-                </p>
-                <div className="flex gap-3">
-                  <button onClick={() => setStep('mapping')} className="btn-secondary">Back</button>
-                  <button onClick={handleExecute} disabled={loading} className="btn-primary">
-                    {loading ? 'Importing...' : `Import ${preview.filter(r => r.errors.length === 0).length} Transactions`}
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Step: Result */}
-          {step === 'result' && result && (
-            <div className="text-center py-6">
-              <div className="w-16 h-16 bg-emerald-100 dark:bg-emerald-900/30 rounded-full flex items-center justify-center mx-auto mb-4">
-                <Check className="w-8 h-8 text-emerald-600 dark:text-emerald-400" />
-              </div>
-              <h3 className="text-lg font-bold text-surface-900 dark:text-surface-100 mb-2">Import Complete</h3>
-              <div className="flex justify-center gap-8 my-6">
-                <div>
-                  <p className="text-3xl font-bold text-emerald-600 dark:text-emerald-400">{result.imported}</p>
-                  <p className="text-xs text-surface-500">Imported</p>
-                </div>
-                <div>
-                  <p className="text-3xl font-bold text-amber-600 dark:text-amber-400">{result.skipped}</p>
-                  <p className="text-xs text-surface-500">Skipped</p>
-                </div>
-              </div>
-              {result.errors.length > 0 && (
-                <div className="text-left max-h-32 overflow-y-auto bg-red-50 dark:bg-red-900/10 rounded-xl p-3 mb-4">
-                  <p className="text-xs font-medium text-red-600 dark:text-red-400 mb-2">Errors:</p>
-                  {result.errors.slice(0, 5).map((err, i) => (
-                    <p key={i} className="text-xs text-red-500 mb-1">{err}</p>
-                  ))}
-                </div>
-              )}
-              <button onClick={onClose} className="btn-primary">Done</button>
-            </div>
-          )}
-
-          {error && (
-            <div className="mt-4 p-3 bg-red-50 dark:bg-red-900/20 rounded-xl flex items-start gap-2">
-              <AlertTriangle className="w-4 h-4 text-red-500 mt-0.5 flex-shrink-0" />
-              <p className="text-xs text-red-600 dark:text-red-400">{error}</p>
-            </div>
-          )}
+          <button type="button" onClick={onClose} className="btn-primary mt-5">Done</button>
         </div>
-      </div>
-    </div>
+      )}
+
+      {error && (
+        <p role="alert" className="mt-4 flex items-start gap-2.5 p-3.5 rounded-2xl bg-red-50 dark:bg-red-900/30 text-[15px] text-red-700 dark:text-red-300">
+          <AlertCircle aria-hidden="true" className="w-5 h-5 flex-shrink-0 mt-0.5" /> {error}
+        </p>
+      )}
+    </Modal>
   );
 }

@@ -1,9 +1,3 @@
-let muted = false;
-
-export function setTtsMuted(value: boolean) {
-  muted = value;
-}
-
 export function isTtsSupported(): boolean {
   return typeof window !== 'undefined' && 'speechSynthesis' in window;
 }
@@ -45,7 +39,7 @@ export function speechChunks(text: string, max = 200): string[] {
 }
 
 export function speak(text: string) {
-  if (muted || !isTtsSupported()) return;
+  if (!isTtsSupported()) return;
   window.speechSynthesis.cancel();
   const voices = window.speechSynthesis.getVoices();
   const voice =

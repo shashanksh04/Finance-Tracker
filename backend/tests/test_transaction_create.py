@@ -119,7 +119,7 @@ class TestEnrichIsAsyncSafe:
         db = AsyncMock()
         db.identity_map = MagicMock()
         db.identity_map.get = MagicMock(return_value=None)
-        db.get = AsyncMock(side_effect=[_Obj(name="Cash", icon=None, color=None),
+        db.get = AsyncMock(side_effect=[_Obj(name="Cash", currency="USD"),
                                         _Obj(name="Food", icon="🍔", color="#f00")])
         svc = TransactionService(db)
 
@@ -136,7 +136,7 @@ class TestEnrichIsAsyncSafe:
         db = AsyncMock()
         db.identity_map = MagicMock()
         db.identity_map.get = MagicMock(return_value=None)
-        db.get = AsyncMock(return_value=_Obj(name="Cash", icon=None, color=None))
+        db.get = AsyncMock(return_value=_Obj(name="Cash", currency="USD"))
         svc = TransactionService(db)
 
         out = await svc._enrich(_fake_txn(category_id=None))

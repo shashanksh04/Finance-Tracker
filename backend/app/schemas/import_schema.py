@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field
-from typing import Optional, List, Dict
+from typing import Optional, List, Dict, Literal
 from datetime import date
 
 
@@ -24,6 +24,9 @@ class ImportOptions(BaseModel):
     default_category_name: Optional[str] = None
     skip_first_row: bool = True
     delimiter: str = ","
+    # Whether an amount without a minus is money in or money out, for rows that
+    # don't say so themselves. Amounts with a minus then mean the opposite.
+    positive_amounts: Optional[Literal["income", "expense"]] = None
     create_missing_accounts: bool = False
     create_missing_categories: bool = False
     # Smart template selection (bank statement / payroll / restaurant / ...).
@@ -51,6 +54,8 @@ class ImportPreviewResponse(BaseModel):
     detected_mapping: Optional[ColumnMapping] = None
     columns: List[str]
     rows: List[PreviewRow]
+    # What amounts without a minus look like in this file.
+    positive_amounts: Literal["income", "expense"] = "expense"
     warnings: List[str] = []
 
 

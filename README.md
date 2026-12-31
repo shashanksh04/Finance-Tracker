@@ -64,8 +64,8 @@ service probes PaddleOCR in a subprocess and falls back to EasyOCR. See
   bills, recurring transactions, and future-dated transactions, with a lowest-point/overdraw
   warning
 
-**Alerts** — 8 types, generated on a Celery schedule: spending limit, budget exceeded, bill due,
-goal milestone, unusual spending, low account balance, recurring failed, monthly summary.
+**Alerts** — 8 types, each with a switch in Settings: bill due, card payment due, low balance, over
+budget, unusual spending, goal reached, paused repeating payment, monthly summary. Created on a Celery schedule.
 
 **AI (requires a working `OLLAMA_API_KEY`)**
 - Copilot chat, streaming, and a 14-intent router covering queries and creates
@@ -208,7 +208,7 @@ backend/
 frontend/
 ├── src/
 │   ├── pages/          18 pages
-│   ├── components/     layout/, ui/, import/, onboarding/
+│   ├── components/     layout/, ui/, import/
 │   ├── services/api.ts
 │   ├── types/
 │   ├── store/          Zustand

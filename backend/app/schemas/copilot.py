@@ -28,6 +28,12 @@ class ProposedAction(BaseModel):
     action_type: str
     summary: str
     payload: dict = {}
+    # What the user reads before confirming.
+    title: str = ""
+    amount: Optional[str] = None
+    details: list[dict[str, str]] = []
+    icon: Optional[str] = None
+    color: Optional[str] = None
 
 
 class StreamChunk(BaseModel):

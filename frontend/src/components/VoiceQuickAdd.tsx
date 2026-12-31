@@ -7,7 +7,7 @@ import { cn, getErrorMessage, todayISO } from '../utils/format';
 import type { Account, Category, TransactionCreate } from '../types';
 import { Modal } from './ui/Modal';
 
-const LABEL = 'block text-sm font-medium text-surface-700 dark:text-surface-300 mb-1';
+const LABEL = 'input-label';
 
 export function VoiceQuickAdd({ onClose }: { onClose: () => void }) {
   const [transcript, setTranscript] = useState('');
@@ -67,20 +67,20 @@ export function VoiceQuickAdd({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <Modal isOpen onClose={onClose} title="Voice entry">
+    <Modal isOpen onClose={onClose} title="Add by voice">
       <div className="flex flex-col items-center gap-4">
         <button type="button" onClick={record} disabled={working} aria-label={recording ? 'Stop recording' : 'Start recording'}
           className={cn('w-20 h-20 rounded-full flex items-center justify-center transition-all shadow-lg text-white disabled:opacity-60',
-            recording ? 'bg-red-500 scale-110 animate-pulse' : 'bg-primary-500 hover:bg-primary-600')}>
+            recording ? 'bg-red-600 scale-110 animate-pulse' : 'bg-primary-600 hover:bg-primary-700 dark:bg-primary-400 dark:text-primary-950 dark:hover:bg-primary-300')}>
           {recording ? <span className="w-6 h-6 bg-white rounded-sm" />
             : working ? <span className="w-8 h-8 border-4 border-white/40 border-t-white rounded-full animate-spin" />
             : <Mic className="w-8 h-8" />}
         </button>
         <p className="text-sm text-center text-surface-500 dark:text-surface-400" aria-live="polite">
-          {recording ? "Listening… say something like 'Spent 10 on coffee', then tap to stop"
-            : state === 'starting' ? 'Waiting for the microphone…'
-            : state === 'transcribing' ? 'Writing down what you said…'
-            : busy && !draft ? 'Working out the details…'
+          {recording ? "Listening. Say something like 'Spent 10 on coffee', then tap to stop"
+            : state === 'starting' ? 'Waiting for the microphone'
+            : state === 'transcribing' ? 'Writing down what you said'
+            : busy && !draft ? 'Working out the details'
             : draft ? 'Check the details, or tap to record again'
             : 'Tap the mic and describe one transaction'}
         </p>
@@ -111,7 +111,7 @@ export function VoiceQuickAdd({ onClose }: { onClose: () => void }) {
             </div>
             <div>
               <label htmlFor="voice-type" className={LABEL}>Type</label>
-              <select id="voice-type" value={draft.type} className="input-field"
+              <select id="voice-type" value={draft.type} className="select-field"
                 onChange={(e) => edit({ type: e.target.value as TransactionCreate['type'], category_id: null })}>
                 <option value="expense">Expense</option>
                 <option value="income">Income</option>
@@ -123,7 +123,7 @@ export function VoiceQuickAdd({ onClose }: { onClose: () => void }) {
                 onChange={(e) => edit({ description: e.target.value })} className="input-field" />
             </div>
             <div>
-              <label htmlFor="voice-merchant" className={LABEL}>Merchant</label>
+              <label htmlFor="voice-merchant" className={LABEL}>Store</label>
               <input id="voice-merchant" value={draft.merchant || ''} maxLength={120}
                 onChange={(e) => edit({ merchant: e.target.value })} className="input-field" />
             </div>
@@ -134,15 +134,15 @@ export function VoiceQuickAdd({ onClose }: { onClose: () => void }) {
             </div>
             <div>
               <label htmlFor="voice-account" className={LABEL}>Account</label>
-              <select id="voice-account" value={draft.account_id} className="input-field"
+              <select id="voice-account" value={draft.account_id} className="select-field"
                 onChange={(e) => edit({ account_id: e.target.value })}>
-                <option value="">Choose…</option>
+                <option value="">Choose an account</option>
                 {accounts.map((a) => <option key={a.id} value={a.id}>{a.name} ({a.currency})</option>)}
               </select>
             </div>
             <div>
               <label htmlFor="voice-category" className={LABEL}>Category</label>
-              <select id="voice-category" value={draft.category_id || ''} className="input-field"
+              <select id="voice-category" value={draft.category_id || ''} className="select-field"
                 onChange={(e) => edit({ category_id: e.target.value || null })}>
                 <option value="">Choose for me</option>
                 {categories.filter((c) => c.type === draft.type).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}

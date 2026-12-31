@@ -67,6 +67,7 @@ class TransactionResponse(BaseModel):
     id: str
     account_id: str
     account_name: str = ""
+    currency: Optional[str] = None  # the account's
     to_account_id: Optional[str] = None
     to_account_name: Optional[str] = None
     user_id: str
@@ -93,6 +94,7 @@ class TransactionResponse(BaseModel):
 class TransactionFilterParams(BaseModel):
     account_id: Optional[str] = None
     category_id: Optional[str] = None
+    uncategorized: bool = False
     type: Optional[str] = None
     start_date: Optional[Date] = None
     end_date: Optional[Date] = None

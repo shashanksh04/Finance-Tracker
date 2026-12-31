@@ -24,9 +24,7 @@ def make_supervisor(llm: ChatOllama):
                 "something (e.g. 'add 20 for lunch', 'delete last transaction').\n"
                 "- analysis: Deep period analysis, trends, comparisons. Use for 'compare this month to last' or trends.\n"
                 "- advisor: Pure conversational financial advice, no tools. "
-                "Use for general chat, greetings, or advice like 'how can I save more'.\n"
-                "- response_emitter: Final formatter. Only if the query needs no data or advice "
-                "(e.g. just 'hello' or 'thanks').\n\n"
+                "Use for general chat, greetings, or advice like 'how can I save more'.\n\n"
                 "Choose the single best agent for the user's request."
             )),
             HumanMessage(content=state["message"]),
@@ -34,7 +32,9 @@ def make_supervisor(llm: ChatOllama):
         try:
             llm_structured = llm.with_structured_output(SupervisorPlan)
             plan = await llm_structured.ainvoke(prompt)
-            return {"next_node": plan.next_node, "plan": [plan.next_node]}
+            # A model can answer with anything, and only these can reply to the user.
+            next_node = plan.next_node if plan.next_node in ("financial_data", "analysis", "advisor") else "advisor"
+            return {"next_node": next_node, "plan": [next_node]}
         except Exception:
             return {"next_node": "advisor", "errors": ["Supervisor routing failed, defaulting to advisor"]}
     return supervisor

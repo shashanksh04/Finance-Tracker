@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { SplitShare } from '../types';
+import { inputAmount } from '../utils/format';
 import { resolveSplit, SplitRow } from '../utils/splits';
 
 /** The split being edited in a form. `rows` is null while it has a single category. */
@@ -11,7 +12,7 @@ export function useSplit() {
 
   /** Start from a saved item's shares, or from no split. */
   const load = (splits?: SplitShare[]) =>
-    change(splits?.length ? splits.map((s) => ({ ...s, category_id: s.category_id || '', amount: String(s.amount) })) : null);
+    change(splits?.length ? splits.map((s) => ({ ...s, category_id: s.category_id || '', amount: inputAmount(s.amount) })) : null);
 
   /** The shares to save (none without a split), or null after showing what is wrong. */
   const resolve = (total: number): SplitShare[] | null => {

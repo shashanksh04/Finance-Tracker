@@ -67,6 +67,12 @@ export interface Category {
   created_at: string;
 }
 
+/** This month so far, by category id, in one currency. */
+export interface CategoryMonthTotals {
+  currency: string;
+  totals: Record<string, { amount: number; count: number }>;
+}
+
 export interface CategoryRule {
   id: string;
   category_id: string;
@@ -92,6 +98,8 @@ export interface Transaction {
   id: string;
   account_id: string;
   account_name: string;
+  /** The account's currency, which `amount` is in. */
+  currency?: string | null;
   /** Where a transfer's money went; account_id is where it came from. */
   to_account_id?: string | null;
   to_account_name?: string | null;
@@ -144,7 +152,11 @@ export interface Budget {
   category_icon?: string;
   category_color?: string;
   amount: number;
+  currency: string;
   period: 'weekly' | 'monthly' | 'quarterly' | 'yearly';
+  /** The period that spent, remaining and percentage are about. */
+  period_start: string;
+  period_end: string;
   start_date: string;
   end_date?: string;
   is_active: boolean;
@@ -220,7 +232,9 @@ export interface AlertPreference {
   id: string;
   alert_type: string;
   enabled: boolean;
-  threshold?: number;
+  threshold?: number | null;
+  /** The amount used until the user picks one; only for alerts that have an amount. */
+  default_threshold?: number | null;
 }
 
 export interface Bill {
@@ -232,6 +246,8 @@ export interface Bill {
   ocr_text?: string;
   is_paid: boolean;
   paid_date?: string;
+  /** The account, when paying it was recorded as a transaction. */
+  paid_from?: string | null;
   category_id?: string;
   category_name?: string;
   notes?: string;
@@ -254,32 +270,110 @@ export interface FinancialMemory {
   updated_at?: string;
 }
 
-export interface DashboardSummary {
-  total_balance: number;
-  monthly_income: number;
-  monthly_expenses: number;
-  net_worth_change: number;
-  budget_health: { category: string; budgeted: number; spent: number; percentage: number }[];
-  recent_transactions: { id: string; description: string; amount: number; type: Transaction['type']; date: string }[];
-  upcoming_bills: { id: string; name: string; amount: number; due_date: string }[];
-  alerts: { id: string; type: string; title: string; severity: string; message: string; created_at: string }[];
-  goal_progress: { id: string; name: string; progress: number }[];
-  spending_by_category: { category_name: string; amount: number; percentage: number; category_color?: string }[];
+export interface HomeBudget {
+  id: string;
+  name: string;
+  icon?: string | null;
+  color?: string | null;
+  limit: number;
+  left: number;
+  percentage: number;
 }
 
-export interface PeriodAnalysis {
-  period: string;
-  label: string;
-  total_income: number;
-  total_expenses: number;
-  net_savings: number;
-  savings_rate: number;
-  transaction_count: number;
-  category_breakdown: { category_name: string; amount: number; percentage: number; category_color?: string }[];
-  trends: { period_label: string; income: number; expenses: number; net: number }[];
-  top_merchants: { merchant: string; total: number; count: number }[];
-  insights: string[];
+export interface HomeData {
+  /** Every total is in this currency; accounts in `other_currencies` are left out. */
+  currency: string;
+  other_currencies: string[];
+  /** Null without a checking, savings or cash account. */
+  covered: {
+    account_names: string[];
+    balance_now: number;
+    until: string;
+    lowest: { date: string; balance: number };
+    has_plans: boolean;
+    points: { date: string; balance: number }[];
+  } | null;
+  review: {
+    bills: { id: string; name: string; amount: number; due_date: string }[];
+    cards: { account_id: string; name: string; amount: number; due_date: string }[];
+    budgets: HomeBudget[];
+    uncategorized: number;
+  };
+  spending: { total: number; last_month_by_now: number; categories: { name: string; color?: string | null; amount: number }[] };
+  months: { month: string; total: number }[];
+  next_month: { month: string; planned: number };
+  budgets: HomeBudget[];
+  upcoming: { date: string; name: string; amount: number; kind: 'income' | 'expense' | 'transfer' | 'bill' }[];
+  recent: Transaction[];
 }
+
+/** One known movement of money; exactly one of the ids says where it comes from. */
+export interface UpcomingItem {
+  date: string;
+  name: string;
+  /** Negative takes money out. */
+  amount: number;
+  kind: 'income' | 'expense' | 'transfer' | 'bill' | 'card';
+  /** What is left after it. */
+  balance?: number | null;
+  currency?: string | null;
+  bill_id?: string | null;
+  recurring_id?: string | null;
+  transaction_id?: string | null;
+  card_id?: string | null;
+  account_name?: string | null;
+  to_account_id?: string | null;
+  to_account_name?: string | null;
+  frequency?: RecurringTransaction['frequency'] | null;
+  interval_value?: number | null;
+  pays_amount_due: boolean;
+}
+
+export interface UpcomingData {
+  currency: string;
+  other_currencies: string[];
+  /** Empty, with no balance, without a checking, savings or cash account. */
+  account_names: string[];
+  until: string;
+  balance_now: number | null;
+  lowest: { date: string; balance: number } | null;
+  points: { date: string; balance: number }[];
+  coming_in: number;
+  going_out: number;
+  items: UpcomingItem[];
+}
+
+/** This month so far, in one currency. */
+export interface MonthSummary {
+  currency: string;
+  other_currencies: string[];
+  money_in: number;
+  money_out: number;
+  kept: number;
+  to_review: number;
+}
+
+/** A month, quarter or year of spending next to the one before it, in one currency. */
+export interface InsightsData {
+  currency: string;
+  other_currencies: string[];
+  period: InsightsPeriod;
+  start: string;
+  end: string;
+  is_current: boolean;
+  last_start: string;
+  bars: { start: string; money_in: number; money_out: number }[];
+  /** `last_by_now` is the period before up to the same day, `last_total` all of it. */
+  categories: { category_id?: string | null; name: string; icon?: string | null; color?: string | null; amount: number; last_total: number; last_by_now: number }[];
+  merchants: { merchant: string; icon?: string | null; color?: string | null; total: number; count: number }[];
+  /** What changed in regular spending. */
+  patterns: {
+    price_rises: { name: string; icon?: string | null; color?: string | null; amount: number; before: number; date: string }[];
+    new_charges: { name: string; icon?: string | null; color?: string | null; amount: number; since: string }[];
+    climbing: { category_id: string; name: string; icon?: string | null; color?: string | null; first_month: string; first_amount: number; last_month: string; last_amount: number }[];
+  };
+}
+export type InsightsPeriod = 'monthly' | 'quarterly' | 'yearly';
 
 export interface AuthTokens {
   access_token: string;
@@ -302,6 +396,12 @@ export interface ProposedAction {
   action_type: ProposedActionType;
   summary: string;
   payload: Record<string, any>;
+  /** What to show before asking for a yes. */
+  title: string;
+  amount?: string | null;
+  details: { label: string; value: string }[];
+  icon?: string | null;
+  color?: string | null;
 }
 
 export interface PaginatedResponse<T> {
@@ -318,62 +418,14 @@ export interface NetWorthPoint {
   net_worth: number;
   assets: number;
   liabilities: number;
+  /** Null for the first month on record. */
+  change: number | null;
 }
 
 export interface NetWorthTrend {
   months: number;
-  series: NetWorthPoint[];
-}
-
-export interface CalendarBill {
-  id: string;
-  name: string;
-  amount: number;
-  due_date: string;
-  is_paid?: boolean;
-}
-
-export interface CalendarData {
-  year: number;
-  month: number;
-  days: {
-    day: number;
-    income: number;
-    expense: number;
-    count: number;
-  }[];
-  bills: CalendarBill[];
-}
-
-export interface CashflowBucket {
-  label: string;
-  start_date: string;
-  end_date: string;
-  inflow: number;
-  outflow: number;
-  net: number;
-  closing_balance: number;
-}
-
-export interface CashflowLowestPoint {
-  balance: number;
-  label: string | null;
-  in_days: number;
-}
-
-export interface CashflowProjection {
-  generated_at: string;
-  start_date: string;
-  end_date: string;
-  days: number;
-  granularity: 'daily' | 'weekly';
   currency: string;
-  opening_balance: number;
-  liabilities: number;
-  projected_closing_balance: number;
-  total_inflow: number;
-  total_outflow: number;
-  lowest_point: CashflowLowestPoint;
-  is_overdrawn: boolean;
-  buckets: CashflowBucket[];
+  other_currencies: string[];
+  accounts: { id: string; name: string; type: Account['type']; balance: number }[];
+  series: NetWorthPoint[];
 }

@@ -147,7 +147,7 @@ class TestCardAlerts:
         assert await self._alerts(db) == []  # due in 11 days
         await AccountService(db).update("me", "card", AccountUpdate(due_days=12))
         (alert,) = await self._alerts(db)
-        assert alert.message.startswith("$1000.00 (minimum $50.00) is due on") and alert.severity == "warning"
+        assert alert.message.startswith("$1,000.00, at least $50.00, is due ") and alert.severity == "warning"
         assert await self._alerts(db) == []
 
     async def test_overdue_is_critical_and_paid_is_silent(self, db):

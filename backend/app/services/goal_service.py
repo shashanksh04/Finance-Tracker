@@ -95,7 +95,8 @@ class GoalService:
             days_remaining = max(0, delta)
             if days_remaining > 0:
                 remaining = target - current
-                suggested = round(remaining / days_remaining * 30, 2) if remaining > 0 else 0
+                # In the last month, what is left is all there is to save.
+                suggested = round(remaining / max(1, days_remaining / 30), 2) if remaining > 0 else 0
         cat_name = None
         if goal.category_id:
             cat = await self.db.get(Category, goal.category_id)

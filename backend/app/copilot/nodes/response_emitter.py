@@ -39,8 +39,8 @@ def make_response_emitter(db: AsyncSession, user):
                 memory_type="conversation",
                 importance=0.5,
             )
-            db.add(memory)
-            await db.flush()
+            async with db.begin_nested():
+                db.add(memory)
         except Exception:
             pass
 

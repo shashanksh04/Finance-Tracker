@@ -1,95 +1,57 @@
-import { useEffect, useState } from 'react';
-import { adminApi } from '../services/api';
-import { AdminStats } from '../types';
+import { useCallback, useEffect, useState } from 'react';
+import { CalendarDays, KeyRound, UserRound } from 'lucide-react';
+import { CategoryIcon } from '../components/CategoryIcon';
+import { HomeCard } from '../components/home/SpendingCards';
+import { LoadFailed } from '../components/ui/LoadFailed';
+import { LoadingSpinner } from '../components/ui/LoadingSpinner';
 import { PageHeader } from '../components/ui/PageHeader';
-import { Users, LogIn, Calendar } from 'lucide-react';
-import { formatDate } from '../utils/format';
+import { adminApi } from '../services/api';
+import type { AdminStats } from '../types';
+import { cn, formatDate } from '../utils/format';
 
+/** Who uses this site. Only admins can open it. */
 export function AdminPage() {
   const [stats, setStats] = useState<AdminStats | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    adminApi.getStats()
-      .then(({ data }) => setStats(data))
-      .catch(() => setError('Failed to load stats'))
-      .finally(() => setLoading(false));
+  const [failed, setFailed] = useState(false);
+  const load = useCallback(() => {
+    setFailed(false);
+    adminApi.getStats().then(({ data }) => setStats(data)).catch(() => setFailed(true));
   }, []);
+  useEffect(load, [load]);
 
-  if (loading) {
-    return (
-      <div className="flex h-64 items-center justify-center">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary-600" />
-      </div>
-    );
-  }
-
-  if (error) {
-    return <div className="p-6 text-center text-red-500">{error}</div>;
-  }
-
-  const maxCount = stats?.daily_logins?.length
-    ? Math.max(...stats.daily_logins.map((d) => d.count), 1)
-    : 1;
+  const days = stats?.daily_logins || [];
+  const top = Math.max(1, ...days.map((d) => d.count));
+  const average = Math.round((days.reduce((sum, d) => sum + d.count, 0) / Math.max(1, days.length)) * 10) / 10;
 
   return (
-    <div className="space-y-6">
-      <PageHeader title="Admin Dashboard" subtitle="Platform overview" />
-
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="card p-5 flex items-center gap-4">
-          <div className="w-12 h-12 bg-primary-100 dark:bg-primary-900/30 rounded-xl flex items-center justify-center">
-            <Users className="w-6 h-6 text-primary-600" />
-          </div>
-          <div>
-            <p className="text-sm text-surface-500">Total Users</p>
-            <p className="text-2xl font-bold">{stats?.total_users ?? 0}</p>
-          </div>
+    <section className="page-container">
+      <PageHeader title="Admin" subtitle="Accounts and sign-ins" />
+      {!stats ? (failed ? <LoadFailed onRetry={load} /> : <LoadingSpinner />) : (
+        <div className="space-y-4 lg:space-y-5">
+          <dl className="grid gap-4 lg:gap-5 sm:grid-cols-3">
+            {([['People with accounts', stats.total_users, UserRound, '#7A5AF5'], ['Sign-ins today', stats.today_logins, KeyRound, '#17B47E'], ['Daily average', average, CalendarDays, '#E8A33D']] as const).map(([label, value, icon, color]) => (
+              <div key={label} className="card flex items-center gap-4 p-5">
+                <CategoryIcon icon={icon} color={color} />
+                <div><dt className="text-[15px] text-surface-500 dark:text-surface-400">{label}</dt><dd className="text-2xl font-extrabold tabular-nums">{value}</dd></div>
+              </div>
+            ))}
+          </dl>
+          <HomeCard title="Sign-ins" note="Last 7 days">
+            <ul className="grid grid-cols-7 gap-2 mt-2">
+              {days.map((d, i) => (
+                <li key={d.date} className="flex flex-col items-center">
+                  <span className="flex flex-col items-center justify-end h-44 w-full">
+                    <b className="mb-1 tabular-nums">{d.count}</b>
+                    <span aria-hidden="true" className={cn('w-full max-w-[52px] rounded-lg', i === days.length - 1 ? 'bg-primary-600 dark:bg-primary-400' : 'bg-primary-200 dark:bg-primary-800')} style={{ height: `${Math.max(2, (d.count / top) * 82)}%` }} />
+                  </span>
+                  <span className={cn('mt-2 text-sm', i === days.length - 1 && 'font-bold')}>{i === days.length - 1 ? 'Today' : formatDate(d.date, 'EEE')}</span>
+                </li>
+              ))}
+            </ul>
+          </HomeCard>
+          <p className="text-sm text-surface-500 dark:text-surface-400">Only admins can see this page.</p>
         </div>
-
-        <div className="card p-5 flex items-center gap-4">
-          <div className="w-12 h-12 bg-emerald-100 dark:bg-emerald-900/30 rounded-xl flex items-center justify-center">
-            <LogIn className="w-6 h-6 text-emerald-600" />
-          </div>
-          <div>
-            <p className="text-sm text-surface-500">Today Logins</p>
-            <p className="text-2xl font-bold">{stats?.today_logins ?? 0}</p>
-          </div>
-        </div>
-
-        <div className="card p-5 flex items-center gap-4">
-          <div className="w-12 h-12 bg-amber-100 dark:bg-amber-900/30 rounded-xl flex items-center justify-center">
-            <Calendar className="w-6 h-6 text-amber-600" />
-          </div>
-          <div>
-            <p className="text-sm text-surface-500">7-Day Avg</p>
-            <p className="text-2xl font-bold">
-              {stats?.daily_logins?.length
-                ? Math.round(stats.daily_logins.reduce((s, d) => s + d.count, 0) / stats.daily_logins.length)
-                : 0}
-            </p>
-          </div>
-        </div>
-      </div>
-
-      <div className="card p-5">
-        <h3 className="font-semibold text-sm mb-4">Daily Logins (Last 7 Days)</h3>
-        <div className="flex items-end gap-3 h-32">
-          {stats?.daily_logins?.map((day) => (
-            <div key={day.date} className="flex-1 flex flex-col items-center gap-1">
-              <span className="text-xs text-surface-500">{day.count}</span>
-              <div
-                className="w-full bg-primary-500 rounded-t-md transition-all"
-                style={{ height: `${(day.count / maxCount) * 100}%`, minHeight: day.count > 0 ? '4px' : '2px' }}
-              />
-              <span className="text-[10px] text-surface-400 truncate w-full text-center">
-                {formatDate(day.date, 'EEE')}
-              </span>
-            </div>
-          ))}
-        </div>
-      </div>
-    </div>
+      )}
+    </section>
   );
 }

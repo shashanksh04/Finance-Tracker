@@ -6,8 +6,10 @@ export const loginSchema = z.object({
 });
 export type LoginForm = z.infer<typeof loginSchema>;
 
+export const PASSWORD_HINT = 'At least 8 characters, with a capital and a small letter, a number and a symbol.';
+
 export const registerSchema = z.object({
-  full_name: z.string().min(1, 'Name is required'),
+  full_name: z.string().trim().min(1, 'Name is required').max(100, 'Name too long'),
   email: z.string().email('Please enter a valid email'),
   password: z.string()
     .min(8, 'Password must be at least 8 characters')

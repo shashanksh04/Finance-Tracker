@@ -3,7 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.api.deps import get_current_user
 from app.models.user import User
-from app.schemas.bill import BillCreate, BillUpdate, BillResponse, BillUploadResponse
+from app.schemas.bill import BillCreate, BillPay, BillUpdate, BillResponse, BillUploadResponse
 from app.services.bill_service import BillService
 from app.ws.events import notify_dashboard_updated, notify_alerts_updated
 from typing import List
@@ -35,6 +35,22 @@ async def get_bill(bill_id: str, user: User = Depends(get_current_user), db: Asy
 async def update_bill(bill_id: str, data: BillUpdate, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     service = BillService(db)
     result = await service.update(user.id, bill_id, data)
+    await notify_dashboard_updated(user.id)
+    await notify_alerts_updated(user.id)
+    return result
+
+
+@router.post("/{bill_id}/pay", response_model=BillResponse)
+async def pay_bill(bill_id: str, data: BillPay, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    result = await BillService(db).pay(user.id, bill_id, data)
+    await notify_dashboard_updated(user.id)
+    await notify_alerts_updated(user.id)
+    return result
+
+
+@router.post("/{bill_id}/unpay", response_model=BillResponse)
+async def unpay_bill(bill_id: str, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    result = await BillService(db).unpay(user.id, bill_id)
     await notify_dashboard_updated(user.id)
     await notify_alerts_updated(user.id)
     return result

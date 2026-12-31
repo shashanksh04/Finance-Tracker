@@ -1,4 +1,4 @@
-import { differenceInCalendarDays, format, formatDistanceToNow, parseISO } from 'date-fns';
+import { differenceInCalendarDays, format, parseISO } from 'date-fns';
 import { useAuthStore } from '../store/authStore';
 
 const CURRENCY_LOCALE: Record<string, string> = {
@@ -31,9 +31,54 @@ export function formatCurrency(amount: number, currency?: string): string {
   }
 }
 
+/** Without cents, for headline figures. */
+export function formatWhole(amount: number, currency?: string): string {
+  const cur = currency || getDefaultCurrency();
+  try {
+    return new Intl.NumberFormat(CURRENCY_LOCALE[cur] || 'en-US', { style: 'currency', currency: cur, maximumFractionDigits: 0 }).format(amount);
+  } catch {
+    return `${cur} ${Math.round(amount)}`;
+  }
+}
+
+/** Short enough for a calendar square on a phone: "$45", "$1.5K". */
+export function formatShort(amount: number, currency?: string): string {
+  const cur = currency || getDefaultCurrency();
+  try {
+    return new Intl.NumberFormat('en', {
+      style: 'currency', currency: cur, currencyDisplay: 'narrowSymbol', minimumFractionDigits: 0,
+      maximumFractionDigits: Math.abs(amount) < 1000 ? 0 : 1, notation: 'compact',
+    }).format(amount);
+  } catch {
+    return `${Math.round(amount)}`;
+  }
+}
+
+/** formatDay for the middle of a sentence: "Paid today". */
+export function formatDayInText(value: string): string {
+  return formatDay(value).replace(/^(Today|Tomorrow|Yesterday)$/, (word) => word.toLowerCase());
+}
+
+/** "Today", "Yesterday", "Tomorrow" or "Wed, Dec 30"; other years are written out. */
+export function formatDay(dateStr: string): string {
+  const days = daysUntil(dateStr);
+  if (days === 0) return 'Today';
+  if (days === -1) return 'Yesterday';
+  if (days === 1) return 'Tomorrow';
+  return formatDate(dateStr, Math.abs(days) < 300 ? 'EEE, MMM d' : 'MMM d, yyyy');
+}
+
 /** The signed-in user's currency. Read each time, so a change in Settings shows straight away. */
 export function getDefaultCurrency(): string {
   return useAuthStore.getState().user?.settings?.currency || 'INR';
+}
+
+/** The currency to total in: the chosen one, or the one most accounts use when none are in it. */
+export function mainCurrency(accounts: { currency: string }[]): string {
+  const preferred = getDefaultCurrency();
+  const count = (c: string) => accounts.filter((a) => a.currency === c).length;
+  if (!accounts.length || count(preferred)) return preferred;
+  return accounts.map((a) => a.currency).reduce((best, c) => (count(c) > count(best) ? c : best));
 }
 
 export const CURRENCIES = [
@@ -67,36 +112,8 @@ export function daysUntil(dateStr: string): number {
   return differenceInCalendarDays(parseISO(dateStr), new Date());
 }
 
-export function formatRelativeTime(dateStr: string): string {
-  try {
-    return formatDistanceToNow(parseISO(dateStr), { addSuffix: true });
-  } catch {
-    return dateStr;
-  }
-}
-
 export function formatPercentage(value: number): string {
   return `${Math.round(value)}%`;
-}
-
-export function getAccountTypeColor(type: string): string {
-  const colors: Record<string, string> = {
-    checking: '#0ea5e9',
-    savings: '#10b981',
-    credit: '#f59e0b',
-    investment: '#8b5cf6',
-    cash: '#06b6d4',
-  };
-  return colors[type] || '#64748b';
-}
-
-export function getSeverityColor(severity: string): string {
-  const colors: Record<string, string> = {
-    info: '#0ea5e9',
-    warning: '#f59e0b',
-    critical: '#ef4444',
-  };
-  return colors[severity] || '#64748b';
 }
 
 export function cn(...classes: (string | boolean | undefined | null)[]): string {
@@ -110,6 +127,11 @@ export function getInitials(name: string): string {
     .join('')
     .toUpperCase()
     .slice(0, 2);
+}
+
+/** An amount as it should start out in a form field: 300, but 82.40. */
+export function inputAmount(amount: number): string {
+  return Number.isInteger(amount) ? String(amount) : amount.toFixed(2);
 }
 
 export function getErrorMessage(err: any, fallback = 'Something went wrong'): string {
@@ -128,13 +150,4 @@ export function getErrorMessage(err: any, fallback = 'Something went wrong'): st
   if (typeof data === 'string') return data;
   if (err?.message) return err.message;
   return fallback;
-}
-
-/** This month's savings as a share of income; nothing to say without income. */
-export function savingsNote(net: number, income: number): { text: string; positive: boolean } | undefined {
-  if (income <= 0) return undefined;
-  const percent = Math.round((net / income) * 100);
-  return percent < 0
-    ? { text: `Spent ${-percent}% more than income`, positive: false }
-    : { text: `${percent}% of income saved`, positive: true };
 }

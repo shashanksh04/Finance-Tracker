@@ -9,15 +9,16 @@ interface CategoryFieldProps {
   onChange: (categoryId: string) => void;
   split: SplitState;
   total: number;
+  currency?: string;
   /** The item being edited, whose category may have been deleted since. */
   current?: { category_id?: string | null; category_name?: string | null; category_icon?: string | null } | null;
 }
 
 /** One category, or a split between several. */
-export function CategoryField({ categories, value, onChange, split, total, current }: CategoryFieldProps) {
+export function CategoryField({ categories, value, onChange, split, total, currency, current }: CategoryFieldProps) {
   if (split.rows) {
     const rows = split.rows;
-    return <SplitEditor rows={rows} total={total} error={split.error} onChange={split.change} categories={categories}
+    return <SplitEditor rows={rows} total={total} currency={currency} error={split.error} onChange={split.change} categories={categories}
       onCancel={() => { onChange(rows[0].category_id); split.change(null); }} />;
   }
 
@@ -30,7 +31,7 @@ export function CategoryField({ categories, value, onChange, split, total, curre
     <div>
       <div className="flex items-center justify-between">
         <label className="input-label">Category</label>
-        <button type="button" onClick={startSplit} className="text-xs text-primary-600 dark:text-primary-400 font-medium">Split</button>
+        <button type="button" onClick={startSplit} className="text-link -my-2 !text-sm">Split</button>
       </div>
       <select aria-label="Category" value={value} onChange={(e) => onChange(e.target.value)} className="select-field">
         <option value="">No category</option>

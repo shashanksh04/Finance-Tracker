@@ -6,66 +6,60 @@ from langchain_core.tools import tool
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.currency import CURRENCY_SYMBOLS, get_currency_code
 from app.models.account import Account
 from app.models.bill import Bill
 from app.models.category import Category
 from app.models.transaction import Transaction
 
 ALLOWED_TX_TYPES = ("income", "expense", "transfer")
-ALLOWED_ACCOUNT_TYPES = ("checking", "savings", "credit", "investment", "cash")
-ALLOWED_BUDGET_PERIODS = ("monthly", "quarterly", "yearly")
+ALLOWED_ACCOUNT_TYPES = ("checking", "savings", "credit", "investment", "cash", "loan", "other")
+ALLOWED_BUDGET_PERIODS = ("weekly", "monthly", "quarterly", "yearly")
 ALLOWED_CATEGORY_TYPES = ("income", "expense")
 
 MAX_MATCHES = 5
 
 
-def _cc(user) -> str:
-    cur = (user.settings or {}).get("currency", "USD") if user else "USD"
-    sym = {"USD": "$", "EUR": "€", "GBP": "£", "INR": "₹", "JPY": "¥",
-           "CAD": "C$", "AUD": "A$", "SGD": "S$", "CHF": "Fr", "CNY": "¥"}
-    return sym.get(cur, "$")
+def _money(currency: str, amount) -> str:
+    return f"{'-' if amount < 0 else ''}{CURRENCY_SYMBOLS.get(currency, f'{currency} ')}{abs(float(amount)):,.2f}"
 
 
-def _money(user, amount) -> str:
-    return f"{_cc(user)}{float(amount):,.2f}"
-
-
-def _parse_date(value) -> date:
+def _parse_date(value) -> Optional[date]:
+    """Today when none was given; None when it can't be read, so no date is ever guessed."""
     if not value:
         return date.today()
     try:
-        return date.fromisoformat(str(value))
+        return date.fromisoformat(str(value)[:10])
     except ValueError:
-        return date.today()
+        return None
+
+
+def _day(value) -> str:
+    return f"{value:%a, %b} {value.day}, {value.year}"
+
+
+BAD_DATE = "Error: the date must be written as YYYY-MM-DD."
 
 
 def _escape_like(v: str) -> str:
     return v.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-def _append_action(proposed_actions: List[dict], action_type: str, summary: str, payload: dict) -> None:
-    aid = f"act_{uuid.uuid4().hex[:10]}"
-    try:
-        from app.core.redis import get_redis
-        import asyncio
-        async def _store():
-            try:
-                r = await get_redis()
-                await r.setex(f"proposed_action:{aid}", 86400, "1")
-            except Exception:
-                pass
-        try:
-            loop = asyncio.get_running_loop()
-            loop.create_task(_store())
-        except RuntimeError:
-            pass
-    except Exception:
-        pass
+def _append_action(
+    proposed_actions: List[dict], action_type: str, summary: str, payload: dict,
+    title: str, amount: Optional[str] = None, details: Optional[list] = None, category: Optional[Category] = None,
+) -> None:
+    """The title, amount and details are what the user reads before saying yes."""
     proposed_actions.append({
-        "id": aid,
+        "id": f"act_{uuid.uuid4().hex[:10]}",
         "action_type": action_type,
         "summary": summary,
         "payload": payload,
+        "title": title,
+        "amount": amount,
+        "details": [{"label": label, "value": value} for label, value in details or [] if value],
+        "icon": category.icon if category else None,
+        "color": category.color if category else None,
     })
 
 
@@ -154,6 +148,16 @@ async def _find_bill(db: AsyncSession, user_id: str, id: Optional[str] = None, n
 
 
 def make_action_tools(db: AsyncSession, user_id: str, user, proposed_actions: List[dict]) -> list:
+    home_currency = get_currency_code(user)
+
+    async def _currency_of(txn) -> str:
+        account = await db.get(Account, txn.account_id)
+        return account.currency if account else home_currency
+
+    async def _too_many(txns) -> str:
+        names = "; ".join([f"'{t.description}' {_money(await _currency_of(t), t.amount)} on {t.date:%Y-%m-%d}" for t in txns])
+        return f"Error: found {len(txns)} matching transactions. Please be more specific. Matches: {names}"
+
     @tool
     async def create_transaction(
         description: str,
@@ -194,20 +198,32 @@ def make_action_tools(db: AsyncSession, user_id: str, user, proposed_actions: Li
         category_id = None
         if category_name:
             category_id = await _resolve_category_id(db, user_id, category_name)
+            if not category_id:
+                return f"Error: no category named '{category_name}'."
 
         account_id = await _resolve_account_id(db, user_id, account_name)
+        if account_name and not account_id:
+            return f"Error: no account named '{account_name}'."
         if not account_id:
             acct = await _default_account(db, user_id)
             if not acct:
                 return "Error: no account found. Please create an account first."
             account_id = str(acct.id)
+        day = _parse_date(date)
+        if not day:
+            return BAD_DATE
+        account = await db.get(Account, account_id)
+        to_account = await db.get(Account, to_account_id) if to_account_id else None
+        if to_account and to_account.currency != account.currency:
+            return "Error: a transfer needs two accounts in the same currency."
+        category = await db.get(Category, category_id) if category_id else None
 
         payload = {
             "account_id": account_id,
             "amount": amount,
             "type": type,
             "description": description.strip(),
-            "date": _parse_date(date).isoformat(),
+            "date": day.isoformat(),
         }
         if to_account_id:
             payload["to_account_id"] = to_account_id
@@ -216,16 +232,27 @@ def make_action_tools(db: AsyncSession, user_id: str, user, proposed_actions: Li
         if merchant:
             payload["merchant"] = merchant
 
-        summary = f"Add {type} of {_money(user, amount)} for '{description.strip()}'"
+        summary = f"Add {type} of {_money(account.currency, amount)} for '{description.strip()}'"
         if category_name:
             summary += f" in category '{category_name}'"
         if to_account_id:
             summary += f" from '{account_name}' to '{to_account_name}'"
-        elif account_name:
-            summary += f" to account '{account_name}'"
-        summary += f" on {_parse_date(date).isoformat()}"
+        else:
+            summary += f" in account '{account.name}'"
+        summary += f" on {day.isoformat()}"
 
-        _append_action(proposed_actions, "create_transaction", summary, payload)
+        sign = {"expense": "-", "income": "+"}.get(type, "")
+        _append_action(
+            proposed_actions, "create_transaction", summary, payload, title=description.strip(),
+            amount=f"{sign}{_money(account.currency, amount)}", category=category,
+            details=[
+                ("Category", None if type == "transfer" else category.name if category else "None yet"),
+                ({"expense": "Paid with", "income": "Paid into"}.get(type, "From"), account.name),
+                ("To", to_account.name if to_account else None),
+                ("Paid to" if type == "expense" else "Paid by", merchant),
+                ("Date", _day(day)),
+            ],
+        )
         return f"Proposed but NOT executed: {summary}. Waiting for the user to confirm."
 
     @tool
@@ -246,8 +273,7 @@ def make_action_tools(db: AsyncSession, user_id: str, user, proposed_actions: Li
         if not txns:
             return "Error: no matching transaction found."
         if len(txns) > 1:
-            names = "; ".join(f"'{t.description}' {_money(user, t.amount)} on {t.date}" for t in txns)
-            return f"Error: found {len(txns)} matching transactions. Please be more specific. Matches: {names}"
+            return await _too_many(txns)
         txn = txns[0]
 
         changes: dict = {}
@@ -267,29 +293,45 @@ def make_action_tools(db: AsyncSession, user_id: str, user, proposed_actions: Li
             changes["type"] = type
         if category_name:
             cat_id = await _resolve_category_id(db, user_id, category_name)
-            if cat_id:
-                changes["category_id"] = cat_id
+            if not cat_id:
+                return f"Error: no category named '{category_name}'."
+            changes["category_id"] = cat_id
         if txn.is_split and changes.keys() & {"amount", "type", "category_id"}:
             return "Error: this transaction is split between categories. Its amount, type and categories can only be changed on the Transactions page."
         if merchant:
             changes["merchant"] = merchant
         if date:
-            changes["date"] = _parse_date(date).isoformat()
+            day = _parse_date(date)
+            if not day:
+                return BAD_DATE
+            changes["date"] = day.isoformat()
 
         if not changes:
             return "Error: nothing to update. Provide at least one field to change."
 
-        summary = f"Update transaction '{txn.description}' ({_money(user, txn.amount)} on {txn.date})"
+        currency = await _currency_of(txn)
+        summary = f"Update transaction '{txn.description}' ({_money(currency, txn.amount)} on {txn.date:%Y-%m-%d})"
         if amount is not None:
-            summary += f" — new amount {_money(user, amount)}"
+            summary += f" — new amount {_money(currency, amount)}"
         if description and description.strip():
             summary += f" — description '{description.strip()}'"
         if category_name:
             summary += f" — category '{category_name}'"
         if date:
-            summary += f" — date {_parse_date(date).isoformat()}"
+            summary += f" — date {changes['date']}"
 
-        _append_action(proposed_actions, "update_transaction", summary, {"id": str(txn.id), "data": changes})
+        _append_action(
+            proposed_actions, "update_transaction", summary, {"id": str(txn.id), "data": changes},
+            title=txn.description or txn.merchant or "Transaction", amount=_money(currency, txn.amount),
+            details=[
+                ("New amount", _money(currency, amount) if amount is not None else None),
+                ("New name", changes.get("description")),
+                ("New type", {"income": "Income", "expense": "Spending"}.get(changes.get("type"))),
+                ("New category", (await db.get(Category, changes["category_id"])).name if "category_id" in changes else None),
+                ("New shop or payee", merchant),
+                ("New date", _day(day) if date else None),
+            ],
+        )
         return f"Proposed but NOT executed: {summary}. Waiting for the user to confirm."
 
     @tool
@@ -304,12 +346,17 @@ def make_action_tools(db: AsyncSession, user_id: str, user, proposed_actions: Li
         if not txns:
             return "Error: no matching transaction found."
         if len(txns) > 1:
-            names = "; ".join(f"'{t.description}' {_money(user, t.amount)} on {t.date}" for t in txns)
-            return f"Error: found {len(txns)} matching transactions. Please be more specific. Matches: {names}"
+            return await _too_many(txns)
         txn = txns[0]
 
-        summary = f"Delete transaction '{txn.description}' ({_money(user, txn.amount)} on {txn.date})"
-        _append_action(proposed_actions, "delete_transaction", summary, {"id": str(txn.id)})
+        account = await db.get(Account, txn.account_id)
+        currency = await _currency_of(txn)
+        summary = f"Delete transaction '{txn.description}' ({_money(currency, txn.amount)} on {txn.date:%Y-%m-%d})"
+        _append_action(
+            proposed_actions, "delete_transaction", summary, {"id": str(txn.id)},
+            title=txn.description or txn.merchant or "Transaction", amount=_money(currency, txn.amount),
+            details=[("Account", account.name if account else None), ("Date", _day(txn.date))],
+        )
         return f"Proposed but NOT executed: {summary}. Waiting for the user to confirm."
 
     @tool
@@ -332,15 +379,24 @@ def make_action_tools(db: AsyncSession, user_id: str, user, proposed_actions: Li
         category_id = None
         if category_name:
             category_id = await _resolve_category_id(db, user_id, category_name)
+            if not category_id:
+                return f"Error: no category named '{category_name}'."
 
-        start = _parse_date(start_date).isoformat()
+        first = _parse_date(start_date)
+        if not first:
+            return BAD_DATE
+        start = first.isoformat()
+        category = await db.get(Category, category_id) if category_id else None
         payload = {"amount": amount, "period": period, "start_date": start}
         if category_id:
             payload["category_id"] = category_id
 
         target = f"category '{category_name}'" if category_name else "overall"
-        summary = f"Create a {period} budget of {_money(user, amount)} for {target} starting {start}"
-        _append_action(proposed_actions, "create_budget", summary, payload)
+        summary = f"Create a {period} budget of {_money(home_currency, amount)} for {target} starting {start}"
+        _append_action(
+            proposed_actions, "create_budget", summary, payload, title=f"{category.name if category else 'All spending'} budget",
+            amount=_money(home_currency, amount), category=category, details=[("Repeats", {"weekly": "Every week", "monthly": "Every month", "quarterly": "Every three months", "yearly": "Every year"}[period])],
+        )
         return f"Proposed but NOT executed: {summary}. Waiting for the user to confirm."
 
     @tool
@@ -364,19 +420,27 @@ def make_action_tools(db: AsyncSession, user_id: str, user, proposed_actions: Li
         category_id = None
         if category_name:
             category_id = await _resolve_category_id(db, user_id, category_name)
+            if not category_id:
+                return f"Error: no category named '{category_name}'."
 
         payload = {"name": name.strip(), "target_amount": target_amount}
-        if deadline:
-            payload["deadline"] = _parse_date(deadline).isoformat()
+        by = _parse_date(deadline) if deadline else None
+        if deadline and not by:
+            return BAD_DATE
+        if by:
+            payload["deadline"] = by.isoformat()
         if category_id:
             payload["category_id"] = category_id
         if monthly_contribution is not None:
             payload["monthly_contribution"] = float(monthly_contribution)
 
-        summary = f"Create goal '{name.strip()}' with target {_money(user, target_amount)}"
-        if deadline:
-            summary += f" by {_parse_date(deadline).isoformat()}"
-        _append_action(proposed_actions, "create_goal", summary, payload)
+        summary = f"Create goal '{name.strip()}' with target {_money(home_currency, target_amount)}"
+        if by:
+            summary += f" by {by.isoformat()}"
+        _append_action(
+            proposed_actions, "create_goal", summary, payload, title=name.strip(), amount=_money(home_currency, target_amount),
+            details=[("Save it by", _day(by) if by else None), ("Each month", _money(home_currency, monthly_contribution) if monthly_contribution is not None else None)],
+        )
         return f"Proposed but NOT executed: {summary}. Waiting for the user to confirm."
 
     @tool
@@ -399,7 +463,10 @@ def make_action_tools(db: AsyncSession, user_id: str, user, proposed_actions: Li
             payload["color"] = color
 
         summary = f"Create {type} category '{name.strip()}'"
-        _append_action(proposed_actions, "create_category", summary, payload)
+        _append_action(
+            proposed_actions, "create_category", summary, payload, title=name.strip(),
+            details=[("Used for", "Spending" if type == "expense" else "Income")],
+        )
         return f"Proposed but NOT executed: {summary}. Waiting for the user to confirm."
 
     @tool
@@ -417,12 +484,18 @@ def make_action_tools(db: AsyncSession, user_id: str, user, proposed_actions: Li
         try:
             balance = float(balance)
         except (TypeError, ValueError):
-            balance = 0.0
+            return "Error: the balance must be a number."
 
-        cur = currency or (user.settings or {}).get("currency", "USD") if user else "USD"
+        cur = (currency or home_currency).strip().upper()
+        if cur not in CURRENCY_SYMBOLS:
+            return f"Error: currency must be one of {', '.join(CURRENCY_SYMBOLS)}."
         payload = {"name": name.strip(), "type": type, "balance": balance, "currency": cur}
-        summary = f"Create {type} account '{name.strip()}' with opening balance {_money(user, balance)} in {cur}"
-        _append_action(proposed_actions, "create_account", summary, payload)
+        summary = f"Create {type} account '{name.strip()}' with opening balance {_money(cur, balance)} in {cur}"
+        kind = {"credit": "Credit card"}.get(type, type.capitalize())
+        _append_action(
+            proposed_actions, "create_account", summary, payload, title=name.strip(), amount=_money(cur, balance),
+            details=[("Type", kind), ("Currency", cur)],
+        )
         return f"Proposed but NOT executed: {summary}. Waiting for the user to confirm."
 
     @tool
@@ -437,11 +510,12 @@ def make_action_tools(db: AsyncSession, user_id: str, user, proposed_actions: Li
         if bill.is_paid:
             return f"Bill '{bill.name}' is already marked as paid."
 
-        summary = f"Mark bill '{bill.name}' ({_money(user, bill.amount)} due {bill.due_date}) as paid"
-        _append_action(proposed_actions, "mark_bill_paid", summary, {
-            "id": str(bill.id),
-            "data": {"is_paid": True, "paid_date": date.today().isoformat()},
-        })
+        summary = f"Mark bill '{bill.name}' ({_money(home_currency, bill.amount)} due {bill.due_date}) as paid"
+        # Which account paid it is asked when the user confirms.
+        _append_action(
+            proposed_actions, "mark_bill_paid", summary, {"id": str(bill.id)}, title=bill.name,
+            amount=_money(home_currency, bill.amount), details=[("Due", _day(bill.due_date))],
+        )
         return f"Proposed but NOT executed: {summary}. Waiting for the user to confirm."
 
     return [

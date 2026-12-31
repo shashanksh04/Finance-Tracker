@@ -1,343 +1,140 @@
-import { useState, useRef, useEffect, useCallback } from 'react';
-import { BarChart3, Bot, Mic, MicOff, PiggyBank, Send, Target, TrendingUp, Volume2, VolumeX } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { ArrowUp, CalendarDays, Flag, MessageCircle, Mic, PieChart, Plus, Square, TrendingUp, type LucideIcon } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { copilotApi, transactionsApi, budgetsApi, goalsApi, billsApi, categoriesApi, accountsApi } from '../services/api';
-import { isVoiceSupported } from '../services/voice';
-import { useVoiceInput } from '../hooks/useVoiceInput';
-import { speak, cancelSpeech, isTtsSupported, setTtsMuted } from '../utils/tts';
-import { cn } from '../utils/format';
-import type { ProposedAction } from '../types';
-import { ActionConfirmCard } from '../components/ActionConfirmCard';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { ActionCard } from '../components/ActionCard';
+import { CategoryIcon } from '../components/CategoryIcon';
+import { HomeCard } from '../components/home/SpendingCards';
+import { PageHeader } from '../components/ui/PageHeader';
+import { Switch } from '../components/ui/Switch';
+import { useVoiceInput } from '../hooks/useVoiceInput';
+import { isVoiceSupported } from '../services/voice';
+import { useCopilotStore } from '../store/copilotStore';
+import { cn, formatDate, todayISO } from '../utils/format';
+import { cancelSpeech, isTtsSupported, speak } from '../utils/tts';
 
-interface Message {
-  role: 'user' | 'assistant';
-  content: string;
-}
-
-const suggestions = [
-  { icon: TrendingUp, label: 'Analyze my spending', prompt: 'Analyze my spending this month and give me insights' },
-  { icon: PiggyBank, label: 'Budget advice', prompt: 'Give me advice on how to improve my budget' },
-  { icon: Target, label: 'Goal planning', prompt: 'Help me plan for my financial goals' },
-  { icon: BarChart3, label: 'Monthly review', prompt: 'Give me a monthly financial review' },
+const IDEAS: [string, string, string, LucideIcon, string][] = [
+  ['Analyze my spending', "Where this month's money went", 'Analyze my spending this month and give me insights', TrendingUp, '#17B47E'],
+  ['Budget advice', 'Ways to stay under your limits', 'Give me advice on how to improve my budget', PieChart, '#E8A33D'],
+  ['Goal planning', 'What to save, and by when', 'Help me plan for my financial goals', Flag, '#7A5AF5'],
+  ['Monthly review', `A short look back at ${formatDate(todayISO(), 'MMMM')}`, 'Give me a monthly financial review', CalendarDays, '#2B8CDE'],
 ];
+const BUBBLE = 'min-w-0 max-w-[85%] rounded-3xl px-4 py-3 text-[15px] leading-relaxed break-words';
+const PROSE = 'prose prose-sm dark:prose-invert max-w-none text-[15px] text-inherit prose-headings:text-inherit prose-strong:text-inherit prose-p:my-2 first:prose-p:mt-0 last:prose-p:mb-0 prose-table:block prose-table:overflow-x-auto';
 
-async function executeAction(action: ProposedAction): Promise<void> {
-  switch (action.action_type) {
-    case 'create_transaction':
-      await transactionsApi.create(action.payload);
-      break;
-    case 'update_transaction':
-      await transactionsApi.update(action.payload.id, action.payload.data);
-      break;
-    case 'delete_transaction':
-      await transactionsApi.delete(action.payload.id);
-      break;
-    case 'create_budget':
-      await budgetsApi.create(action.payload);
-      break;
-    case 'create_goal':
-      await goalsApi.create(action.payload);
-      break;
-    case 'create_category':
-      await categoriesApi.create(action.payload);
-      break;
-    case 'create_account':
-      await accountsApi.create(action.payload);
-      break;
-    case 'mark_bill_paid':
-      await billsApi.update(action.payload.id, action.payload.data);
-      break;
-    default:
-      throw new Error(`Unknown action type: ${action.action_type}`);
-  }
+function Reply({ children }: { children: string }) {
+  return (
+    <div className="flex gap-2.5">
+      <CategoryIcon icon={MessageCircle} color="#17B47E" className="!w-9 !h-9" />
+      <div className={cn(BUBBLE, PROSE, 'bg-surface-100 dark:bg-surface-800')}>
+        {/* No pictures: loading one could tell another site what the answer says. */}
+        <ReactMarkdown remarkPlugins={[remarkGfm]} disallowedElements={['img']}>{children}</ReactMarkdown>
+      </div>
+    </div>
+  );
 }
 
 export function CopilotPage() {
-  const [messages, setMessages] = useState<Message[]>([
-    { role: 'assistant', content: 'Hello! I\'m your financial copilot. Ask me anything about your finances—I can help with budgeting, spending analysis, goal planning, and more.' }
-  ]);
+  const { items, busy, status, partial, voice, readAloud, send, settle, startOver } = useCopilotStore();
   const [input, setInput] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [streamingContent, setStreamingContent] = useState('');
-  const [sessionId, setSessionId] = useState<string | null>(null);
-  const [pendingActions, setPendingActions] = useState<ProposedAction[]>([]);
-  const [voiceMode, setVoiceMode] = useState(false);
-  const [muted, setMuted] = useState(false);
-  const bottomRef = useRef<HTMLDivElement>(null);
-  const abortRef = useRef<{ abort: () => void } | null>(null);
-  const accumulatedRef = useRef('');
-  // Read when a reply finishes, which can be after voice mode was switched off.
-  const voiceModeRef = useRef(voiceMode);
-  voiceModeRef.current = voiceMode;
+  const logRef = useRef<HTMLDivElement>(null);
+  const here = useRef(true);
+  const canSpeak = isTtsSupported();
 
-  const micSupported = isVoiceSupported();
-  const ttsSupported = isTtsSupported();
-
-  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages, streamingContent, pendingActions]);
-
+  useEffect(() => { if (items.length) logRef.current?.scrollTo({ top: logRef.current.scrollHeight }); }, [items, partial, status]);
   useEffect(() => {
-    return () => {
-      // A reply that finishes after leaving must not be read out on another page.
-      voiceModeRef.current = false;
-      abortRef.current?.abort();
-      cancelSpeech();
-    };
+    here.current = true;
+    return () => { here.current = false; cancelSpeech(); };
   }, []);
 
-  const { state: voiceState, toggle: toggleRecording, cancel: cancelRecording } = useVoiceInput({
-    onText: (text) => sendMessageRef.current(text),
-    onError: (message) => toast.error(message),
-  });
-  const recording = voiceState === 'recording';
-  const transcribing = voiceState === 'starting' || voiceState === 'transcribing';
-
-  const handleVoiceModeToggle = useCallback(() => {
-    if (!voiceMode && !micSupported) {
-      toast.error('Voice input needs a secure (https) page and a browser that can record audio.');
-      return;
-    }
-    cancelRecording();
+  const ask = useCallback(async (text: string) => {
     cancelSpeech();
-    setVoiceMode((v) => !v);
-  }, [voiceMode, micSupported, cancelRecording]);
+    const reply = await send(text);
+    const now = useCopilotStore.getState();
+    // The settings may have changed meanwhile, and an answer must not be read out on another page.
+    if (reply && here.current && now.voice && now.readAloud) speak(reply);
+  }, [send]);
 
-  useEffect(() => {
-    setTtsMuted(muted);
-  }, [muted]);
+  const { state: mic, toggle: toggleMic, cancel: cancelMic } = useVoiceInput({ onText: ask, onError: (message) => toast.error(message) });
+  const recording = mic === 'recording';
 
-  const handleMuteToggle = useCallback(() => {
-    setMuted((m) => !m);
+  const setVoice = (on: boolean) => {
+    if (on && !isVoiceSupported()) { toast.error('Speaking needs a secure (https) page and a browser that can record sound.'); return; }
+    cancelMic();
     cancelSpeech();
-  }, []);
-
-  const onApproveAction = useCallback(async (action: ProposedAction) => {
-    await executeAction(action);
-    toast.success('Done');
-    if (voiceMode) speak(`Done. ${action.summary}`);
-  }, [voiceMode]);
-
-  const onRejectAction = useCallback((action: ProposedAction) => {
-    setPendingActions((prev) => prev.filter((a) => a.id !== action.id));
-    toast('Action discarded');
-  }, []);
-
-  const onDoneAction = useCallback((action: ProposedAction) => {
-    setPendingActions((prev) => prev.filter((a) => a.id !== action.id));
-  }, []);
-
-  const sendMessage = useCallback(async (text: string) => {
-    if (!text.trim() || loading) return;
-    cancelSpeech();
-    const userMsg: Message = { role: 'user', content: text };
-    setMessages((prev) => [...prev, userMsg]);
+    useCopilotStore.setState({ voice: on });
+  };
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy || !input.trim()) return;
+    ask(input);
     setInput('');
-    setLoading(true);
-    setStreamingContent('');
-    accumulatedRef.current = '';
+  };
 
-    const payload = {
-      message: text,
-      session_id: sessionId || undefined,
-    };
+  // A question typed in the top bar. Cleared at once, so going back doesn't ask it again.
+  const location = useLocation();
+  const navigate = useNavigate();
+  const question = (location.state as { ask?: string } | null)?.ask;
+  useEffect(() => {
+    if (!question) return;
+    const timer = setTimeout(() => {
+      if (useCopilotStore.getState().busy) setInput(question); else ask(question);
+      navigate('/copilot', { replace: true, state: null });
+    });
+    return () => clearTimeout(timer);
+  }, [location.key]);
 
-    let completed = false;
-    abortRef.current = copilotApi.chatStream(payload,
-      (event) => {
-        if (event.type === 'session_id') {
-          setSessionId(event.content);
-        } else if (event.type === 'status') {
-          setStreamingContent(`_${event.content}_`);
-        } else if (event.type === 'token') {
-          accumulatedRef.current += event.content;
-          setStreamingContent(accumulatedRef.current);
-        } else if (event.type === 'actions' && Array.isArray(event.content)) {
-          setPendingActions((prev) => {
-            const existing = new Set(prev.map((a) => a.id));
-            const fresh = (event.content as ProposedAction[]).filter((a) => !existing.has(a.id));
-            return fresh.length ? [...prev, ...fresh] : prev;
-          });
-        } else if (event.type === 'error') {
-          setMessages((prev) => [...prev, { role: 'assistant', content: event.content }]);
-          setStreamingContent('');
-          setLoading(false);
-          completed = true;
-        } else if (event.type === 'done') {
-          setMessages((prev) => {
-            if (prev[prev.length - 1]?.role === 'assistant') return prev;
-            return [...prev, { role: 'assistant', content: accumulatedRef.current }];
-          });
-          setStreamingContent('');
-          setLoading(false);
-          completed = true;
-          if (voiceModeRef.current && accumulatedRef.current) {
-            speak(accumulatedRef.current);
-          }
-        }
-      },
-      () => {
-        setMessages((prev) => {
-          if (prev[prev.length - 1]?.role === 'assistant') return prev;
-          return [...prev, { role: 'assistant', content: accumulatedRef.current }];
-        });
-        setStreamingContent('');
-        setLoading(false);
-        completed = true;
-      },
-      () => {
-        if (!completed) {
-          setMessages((prev) => [...prev, { role: 'assistant', content: "I'm having trouble connecting. Please try again." }]);
-          setStreamingContent('');
-          setLoading(false);
-          completed = true;
-        }
-      }
-    );
-  }, [loading, sessionId]);
-
-  const sendMessageRef = useRef(sendMessage);
-  sendMessageRef.current = sendMessage;
+  const ideas = (className: string) => IDEAS.map(([label, note, prompt, icon, color]) => (
+    <button key={label} type="button" disabled={busy} onClick={() => ask(prompt)} className={cn('flex items-center gap-3 p-2.5 text-left rounded-2xl hover:bg-surface-100 dark:hover:bg-surface-800 disabled:opacity-50', className)}>
+      <CategoryIcon icon={icon} color={color} />
+      <span className="min-w-0"><b className="block text-[15px]">{label}</b><span className="block text-sm text-surface-500 dark:text-surface-400">{note}</span></span>
+    </button>
+  ));
 
   return (
-    <section className="page-container h-[calc(100vh-4rem)] flex flex-col">
-      <div className="flex items-center justify-between mb-6">
-        <div>
-          <h1 className="page-title flex items-center gap-3">
-            <div className="w-10 h-10 bg-gradient-to-br from-primary-500 to-primary-700 rounded-xl flex items-center justify-center">
-              <Bot className="w-5 h-5 text-white" />
-            </div>
-            AI Financial Copilot
-          </h1>
-          <p className="page-subtitle">Powered by Ollama Cloud</p>
-        </div>
-        <div className="flex items-center gap-2">
-          {ttsSupported && (
-            <button onClick={handleMuteToggle} title={muted ? 'Unmute replies' : 'Mute replies'}
-              className="p-2 rounded-xl bg-surface-100 dark:bg-surface-800 hover:bg-surface-200 dark:hover:bg-surface-700 text-surface-600 dark:text-surface-300 transition-colors">
-              {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-            </button>
-          )}
-          <button onClick={handleVoiceModeToggle} title="Toggle voice mode"
-            className={cn('p-2 rounded-xl transition-colors',
-              voiceMode ? 'bg-primary-500 text-white' : 'bg-surface-100 dark:bg-surface-800 hover:bg-surface-200 dark:hover:bg-surface-700 text-surface-600 dark:text-surface-300')}>
-            {voiceMode ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
-          </button>
-        </div>
-      </div>
-
-      <div className="flex-1 card p-4 mb-4 overflow-y-auto flex flex-col gap-4">
-        {messages.map((msg, idx) => (
-          <div key={idx} className={cn('flex gap-3', msg.role === 'user' ? 'justify-end' : 'justify-start')}>
-            {msg.role === 'assistant' && (
-              <div className="w-8 h-8 bg-gradient-to-br from-primary-500 to-primary-700 rounded-xl flex items-center justify-center flex-shrink-0">
-                <Bot className="w-4 h-4 text-white" />
+    <section className="page-container lg:h-full lg:flex lg:flex-col">
+      <PageHeader title="Copilot" subtitle="Ask about your money"
+        action={items.length > 0 && <button type="button" onClick={() => { cancelSpeech(); startOver(); }} className="btn-secondary"><Plus aria-hidden="true" className="w-4 h-4" /> New chat</button>} />
+      <div className="grid gap-4 lg:gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] lg:flex-1 lg:min-h-0">
+        <div className="card flex flex-col min-w-0 h-[calc(100dvh-17rem)] min-h-[24rem] lg:h-auto lg:min-h-0 p-4 sm:p-5">
+          <div ref={logRef} role="log" aria-label="Chat" tabIndex={0} className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden space-y-4 rounded-2xl px-1">
+            {!items.length && !busy && (
+              <div className="min-h-full flex flex-col items-center justify-center py-4 text-center">
+                <CategoryIcon icon={MessageCircle} color="#17B47E" className="!w-14 !h-14 max-lg:hidden" />
+                <h2 className="card-title lg:mt-4">What would you like to know?</h2>
+                <p className="mt-1 text-[15px] text-surface-500 dark:text-surface-400">Ask about your spending, budgets, goals or upcoming bills.</p>
+                <div className="grid sm:grid-cols-2 gap-1 w-full mt-4 lg:hidden">{ideas('')}</div>
               </div>
             )}
-            <div className={cn('max-w-[75%] rounded-2xl px-4 py-3', msg.role === 'user' ? 'bg-primary-500 text-white' : 'bg-surface-100 dark:bg-surface-800 text-surface-800 dark:text-surface-200')}>
-              {msg.role === 'assistant' ? (
-                <div className="prose prose-sm dark:prose-invert max-w-none prose-headings:text-surface-900 dark:prose-headings:text-surface-100 prose-strong:text-surface-900 dark:prose-strong:text-surface-100 prose-p:text-surface-700 dark:prose-p:text-surface-300 prose-li:text-surface-700 dark:prose-li:text-surface-300">
-                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
-                </div>
-              ) : (
-                <p className="text-sm leading-relaxed whitespace-pre-wrap">{msg.content}</p>
-              )}
-            </div>
-            {msg.role === 'user' && (
-              <div className="w-8 h-8 bg-surface-200 dark:bg-surface-700 rounded-xl flex items-center justify-center flex-shrink-0">
-                <span className="text-xs font-semibold text-surface-600 dark:text-surface-400">You</span>
-              </div>
-            )}
+            {items.map((item) => (item.role === 'user' ? (
+              <div key={item.id} className="flex justify-end"><p className={cn(BUBBLE, 'whitespace-pre-wrap bg-primary-600 text-white dark:bg-primary-400 dark:text-primary-950')}><span className="sr-only">You: </span>{item.content}</p></div>
+            ) : item.role === 'assistant' ? <Reply key={item.id}>{item.content}</Reply> : (
+              <div key={item.id} className="sm:pl-[46px]"><ActionCard action={item.action} state={item.state} onSettle={(state) => settle(item.action.id, state)} /></div>
+            )))}
+            {busy && (partial ? <Reply>{partial}</Reply> : <p className="flex items-center gap-2.5 text-[15px] text-surface-500 dark:text-surface-400"><CategoryIcon icon={MessageCircle} color="#17B47E" className="!w-9 !h-9 animate-pulse" /> {status || 'Thinking'}…</p>)}
           </div>
-        ))}
-        {pendingActions.length > 0 && (
-          <div className="flex flex-col gap-3">
-            {pendingActions.map((action) => (
-              <ActionConfirmCard key={action.id} action={action}
-                onApprove={onApproveAction} onReject={onRejectAction} onDone={onDoneAction} />
-            ))}
-          </div>
-        )}
-        {loading && streamingContent && (
-          <div className="flex gap-3">
-            <div className="w-8 h-8 bg-gradient-to-br from-primary-500 to-primary-700 rounded-xl flex items-center justify-center flex-shrink-0">
-              <Bot className="w-4 h-4 text-white" />
-            </div>
-            <div className="bg-surface-100 dark:bg-surface-800 rounded-2xl px-4 py-3">
-              <div className="prose prose-sm dark:prose-invert max-w-none">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>{streamingContent}</ReactMarkdown>
-              </div>
-            </div>
-          </div>
-        )}
-        {loading && !streamingContent && (
-          <div className="flex gap-3">
-            <div className="w-8 h-8 bg-gradient-to-br from-primary-500 to-primary-700 rounded-xl flex items-center justify-center">
-              <Bot className="w-4 h-4 text-white" />
-            </div>
-            <div className="bg-surface-100 dark:bg-surface-800 rounded-2xl px-4 py-3">
-              <div className="flex gap-1">
-                <div className="w-2 h-2 bg-primary-400 rounded-full animate-bounce" style={{ animationDelay: '0ms' }} />
-                <div className="w-2 h-2 bg-primary-400 rounded-full animate-bounce" style={{ animationDelay: '150ms' }} />
-                <div className="w-2 h-2 bg-primary-400 rounded-full animate-bounce" style={{ animationDelay: '300ms' }} />
-              </div>
-            </div>
-          </div>
-        )}
-        <div ref={bottomRef} />
-      </div>
-
-      {messages.length === 1 && !loading && (
-        <div className="mb-4">
-          <p className="text-xs text-surface-500 dark:text-surface-400 mb-3">Try asking:</p>
-          <div className="flex flex-wrap gap-2">
-            {suggestions.map((s) => (
-              <button key={s.label} onClick={() => sendMessage(s.prompt)}
-                className="inline-flex items-center gap-2 px-3 py-2 bg-surface-100 dark:bg-surface-800 hover:bg-primary-50 dark:hover:bg-primary-900/30 rounded-xl text-xs font-medium text-surface-600 dark:text-surface-400 hover:text-primary-700 dark:hover:text-primary-300 transition-colors">
-                <s.icon className="w-3.5 h-3.5" />
-                {s.label}
+          <form onSubmit={submit} className="flex items-center gap-2 mt-4">
+            <input type="text" value={input} onChange={(e) => setInput(e.target.value)} aria-label="Ask about your money" placeholder={recording ? 'Listening…' : mic === 'transcribing' ? 'Writing down what you said…' : 'Ask about your money'} maxLength={2000} enterKeyHint="send" autoComplete="off" className="input-field !rounded-full !px-5 min-w-0" />
+            {voice && (
+              <button type="button" onClick={toggleMic} disabled={busy || mic === 'starting' || mic === 'transcribing'} aria-label={recording ? 'Stop and send' : 'Speak'}
+                className={cn('inline-flex items-center justify-center w-[46px] h-[46px] flex-shrink-0 rounded-full disabled:opacity-50', recording ? 'bg-red-600 text-white' : 'bg-surface-100 dark:bg-surface-800 hover:bg-surface-200 dark:hover:bg-surface-700')}>
+                {recording ? <Square aria-hidden="true" className="w-4 h-4 fill-current" /> : <Mic aria-hidden="true" className={cn('w-5 h-5', mic !== 'idle' && 'animate-pulse')} />}
               </button>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {voiceMode && (
-        <div className="flex items-center gap-2 mb-3 text-xs text-surface-500 dark:text-surface-400">
-          <Mic className="w-3.5 h-3.5" />
-          Voice mode on — click the mic and speak. Replies will be read aloud.
-        </div>
-      )}
-
-      <div className="flex gap-3">
-        <input
-          type="text"
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && sendMessage(input)}
-          placeholder="Ask about your finances..."
-          className="input-field flex-1"
-          disabled={loading}
-        />
-        {voiceMode && (
-          <button
-            onClick={toggleRecording}
-            disabled={transcribing || loading}
-            title={recording ? 'Stop recording' : 'Start recording'}
-            className={cn('px-4 rounded-xl transition-colors flex items-center justify-center',
-              recording ? 'bg-red-500 hover:bg-red-600 text-white' : 'bg-surface-100 dark:bg-surface-800 hover:bg-surface-200 dark:hover:bg-surface-700 text-surface-600 dark:text-surface-300')}
-          >
-            {transcribing ? (
-              <div className="w-4 h-4 border-2 border-surface-400 border-t-transparent rounded-full animate-spin" />
-            ) : (
-              <Mic className={cn('w-5 h-5', recording && 'animate-pulse')} />
             )}
-          </button>
-        )}
-        <button onClick={() => sendMessage(input)} disabled={loading || !input.trim()}
-          className="btn-primary px-5">
-          <Send className="w-4 h-4" />
-        </button>
+            <button type="submit" disabled={busy || !input.trim()} aria-label="Send" className="btn-primary !w-[46px] !h-[46px] !p-0 flex-shrink-0"><ArrowUp aria-hidden="true" className="w-5 h-5" /></button>
+          </form>
+          <p className="mt-2.5 text-center text-sm text-surface-500 dark:text-surface-400">Copilot can make mistakes. It always asks before changing anything.</p>
+        </div>
+        <div className="space-y-4 lg:space-y-5 min-w-0 lg:overflow-y-auto lg:p-5 lg:-m-5">
+          <HomeCard title="Try asking" className="max-lg:hidden"><div className="-mx-2.5">{ideas('w-full')}</div></HomeCard>
+          <HomeCard title="Voice">
+            <Switch label="Speak to Copilot" note="Adds a microphone button" checked={voice} onChange={setVoice} />
+            {canSpeak && <Switch label="Read replies aloud" note="Only when voice is on" checked={readAloud} onChange={(on) => { cancelSpeech(); useCopilotStore.setState({ readAloud: on }); }} />}
+            {voice && <p className="mt-2 text-sm text-surface-500 dark:text-surface-400">Voice is on. Tap the microphone and speak.</p>}
+          </HomeCard>
+        </div>
       </div>
     </section>
   );

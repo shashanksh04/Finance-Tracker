@@ -1,162 +1,104 @@
-import { useState, useEffect, useCallback } from 'react';
-import { useForm } from 'react-hook-form';
-import { zodResolver } from '@hookform/resolvers/zod';
-import { Plus, Tags, Trash2, Edit3, Palette } from 'lucide-react';
-import { categoriesApi, toList } from '../services/api';
-import { Category } from '../types';
-import { categorySchema, CategoryForm } from '../utils/validation';
-import { PageHeader } from '../components/ui/PageHeader';
-import { Modal } from '../components/ui/Modal';
-import { LoadingSpinner } from '../components/ui/LoadingSpinner';
-import { EmptyState } from '../components/ui/EmptyState';
-import { cn } from '../utils/format';
+import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { Pencil, Plus } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { AxiosError } from 'axios';
+import { CategoryIcon } from '../components/CategoryIcon';
+import { CategoryModal } from '../components/CategoryModal';
+import { LoadFailed } from '../components/ui/LoadFailed';
+import { LoadingSpinner } from '../components/ui/LoadingSpinner';
+import { PageHeader } from '../components/ui/PageHeader';
+import { useWebSocket } from '../hooks/useWebSocket';
+import { analysisApi, budgetsApi, categoriesApi, toList } from '../services/api';
+import type { Budget, Category, CategoryMonthTotals, MonthSummary } from '../types';
+import { cn, formatDate, formatWhole, getErrorMessage, todayISO } from '../utils/format';
 
-const presetColors = ['#0ea5e9', '#10b981', '#f59e0b', '#8b5cf6', '#ef4444', '#06b6d4', '#f97316', '#ec4899', '#14b8a6', '#6366f1'];
+type Type = Category['type'];
 
+/** Every category with what it came to this month. */
 export function CategoriesPage() {
-  const [categories, setCategories] = useState<Category[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [showModal, setShowModal] = useState(false);
-  const [editing, setEditing] = useState<Category | null>(null);
-  const [page, setPage] = useState(1);
-  const [totalPages, setTotalPages] = useState(1);
-  const { register, handleSubmit: formSubmit, reset, setValue, watch, formState: { errors } } = useForm<CategoryForm>({
-    resolver: zodResolver(categorySchema),
-    defaultValues: { name: '', type: 'expense', icon: '', color: presetColors[0], parent_id: '' },
-  });
-  const formColor = watch('color');
+  const [categories, setCategories] = useState<Category[] | null>(null);
+  const [month, setMonth] = useState<CategoryMonthTotals | null>(null);
+  const [budgets, setBudgets] = useState<Budget[]>([]);
+  const [summary, setSummary] = useState<MonthSummary | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [type, setType] = useState<Type>('expense');
+  const [editing, setEditing] = useState<Category | Type | null>(null);
 
   const load = useCallback(async () => {
-    setLoading(true);
+    // Notes beside the categories; the list works without them.
+    budgetsApi.getAll(true).then(({ data }) => setBudgets(toList(data))).catch(() => {});
+    analysisApi.getMonthSummary().then(({ data }) => setSummary(data)).catch(() => {});
     try {
-      const { data } = await categoriesApi.getAll(undefined, page, 20);
-      setCategories(toList(data));
-      setTotalPages(data?.total_pages ?? 1);
-    } catch (err: any) { toast.error(err?.response?.data?.detail || 'Failed to load categories'); } finally { setLoading(false); }
-  }, [page]);
-
+      const [list, totals] = await Promise.all([categoriesApi.getAll(), categoriesApi.getMonthTotals()]);
+      setCategories(toList(list.data));
+      setMonth(totals.data);
+      setFailed(false);
+    } catch { setFailed(true); }
+  }, []);
   useEffect(() => { load(); }, [load]);
+  useWebSocket({ dashboard_updated: load });
 
-  const openCreate = (type?: 'expense' | 'income') => { setEditing(null); reset({ name: '', type: type || 'expense', icon: '', color: presetColors[0], parent_id: '' }); setShowModal(true); };
-  const openEdit = (c: Category) => { setEditing(c); reset({ name: c.name, type: c.type, icon: c.icon || '', color: c.color || presetColors[0], parent_id: c.parent_id || '' }); setShowModal(true); };
-
-  const onSubmit = async (data: CategoryForm) => {
-    try {
-      const payload = { ...data, parent_id: data.parent_id || null, icon: data.icon || null };
-      if (editing) { await categoriesApi.update(editing.id, payload); toast.success('Category updated'); }
-      else { await categoriesApi.create(payload); toast.success('Category created'); }
-      setShowModal(false); load();
-    } catch (err: any) { toast.error(err?.response?.data?.detail || 'Failed to save category'); }
+  const loadDefaults = async () => {
+    try { await categoriesApi.seed(); load(); } catch (err) { toast.error(getErrorMessage(err, 'Could not add the usual categories')); }
   };
 
-  const handleDelete = async (id: string) => {
-    if (!confirm('Delete this category?')) return;
-    try { await categoriesApi.delete(id); toast.success('Category deleted'); load(); } catch (err: any) { toast.error(err?.response?.data?.detail || 'Failed to delete category'); }
+  const all = categories || [];
+  const shown = all.filter((c) => c.type === type);
+  const spent = (c: Category) => month?.totals[c.id]?.amount || 0;
+  const partsOf = (c: Category) => shown.filter((p) => p.parent_id === c.id);
+  const byAmount = (a: Category, b: Category) => spent(b) - spent(a);
+  const isPart = (c: Category) => !!c.parent_id && shown.some((p) => p.id === c.parent_id);
+  const rows = shown.filter((c) => !isPart(c)).sort(byAmount).flatMap((c) => [c, ...partsOf(c).sort(byAmount)]);
+  const note = (c: Category) => {
+    const budget = budgets.find((b) => b.category_id === c.id && b.period === 'monthly');
+    const count = month?.totals[c.id]?.count || 0;
+    return [
+      isPart(c) && `Part of ${shown.find((p) => p.id === c.parent_id)!.name}`,
+      budget && `Budget ${formatWhole(budget.available, budget.currency)}`,
+      count ? `${count} this month` : 'Not used this month',
+    ].filter(Boolean).join(' · ');
   };
-
-  if (loading) return <section className="page-container"><LoadingSpinner size="lg" /></section>;
-
-  const expenseCats = categories.filter((c) => c.type === 'expense');
-  const incomeCats = categories.filter((c) => c.type === 'income');
 
   return (
     <section className="page-container">
-      <PageHeader title="Categories" subtitle="Organize your transactions"
-        action={<div className="flex gap-2"><button onClick={() => openCreate('expense')} className="btn-secondary"><Plus className="w-4 h-4" /> Expense</button><button onClick={() => openCreate('income')} className="btn-primary"><Plus className="w-4 h-4" /> Income</button></div>} />
-
-      {categories.length === 0 ? (
-        <div>
-          <EmptyState title="No categories yet" description="Create categories or load defaults"
-            action={{ label: 'Load Default Categories', onClick: async () => { try { await categoriesApi.seed(); toast.success('Default categories loaded!'); load(); } catch (err: any) { toast.error(err?.response?.data?.detail || 'Failed to load defaults'); } } }} />
+      <PageHeader title="Categories" subtitle="Sort your spending and income"
+        action={<button type="button" onClick={() => setEditing(type)} className="btn-primary"><Plus aria-hidden="true" className="w-4 h-4" /> <span>Add<span className="max-sm:sr-only"> category</span></span></button>} />
+      {!categories ? (failed ? <LoadFailed onRetry={load} /> : <LoadingSpinner />) : !all.length ? (
+        <div className="card px-6 py-14 text-center">
+          <h2 className="card-title">No categories yet</h2>
+          <p className="mt-1 mb-5 text-[15px] text-surface-500 dark:text-surface-400">Start with the usual ones, like groceries and transport. You can change them later.</p>
+          <button type="button" onClick={loadDefaults} className="btn-primary">Add the usual ones</button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <div>
-            <h3 className="text-sm font-semibold text-surface-900 dark:text-surface-100 mb-4 flex items-center gap-2"><div className="w-2 h-2 rounded-full bg-rose-500" /> Expense Categories</h3>
-            <div className="space-y-2">
-              {expenseCats.map((cat) => (
-                <div key={cat.id} className="card-hover p-3 flex items-center justify-between animate-fade-in">
-                  <div className="flex items-center gap-3">
-                    <div className="w-8 h-8 rounded-lg flex items-center justify-center text-sm" style={{ backgroundColor: `${cat.color || presetColors[0]}20`, color: cat.color || presetColors[0] }}>
-                      {cat.icon || <Tags className="w-4 h-4" />}
-                    </div>
-                    <div>
-                      <p className="text-sm font-medium text-surface-900 dark:text-surface-100">{cat.name}</p>
-                      {cat.parent_id && <p className="text-xs text-surface-500 dark:text-surface-400">Subcategory</p>}
-                    </div>
-                  </div>
-                  <div className="flex gap-1">
-                    <button onClick={() => openEdit(cat)} className="p-1.5 hover:bg-surface-100 dark:hover:bg-surface-800 rounded-lg"><Edit3 className="w-3.5 h-3.5 text-surface-400 dark:text-surface-500" /></button>
-                    <button onClick={() => handleDelete(cat.id)} className="p-1.5 hover:bg-red-50 dark:hover:bg-red-900/30 rounded-lg"><Trash2 className="w-3.5 h-3.5 text-red-400" /></button>
-                  </div>
-                </div>
-              ))}
-              {expenseCats.length === 0 && <p className="text-sm text-surface-500 dark:text-surface-400 text-center py-4">No expense categories</p>}
+        <div className="card p-5 sm:p-6 max-w-3xl">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
+            <div role="group" aria-label="Type" className="seg">
+              {([['expense', 'Spending'], ['income', 'Income']] as const).map(([value, label]) => <button key={value} type="button" aria-pressed={type === value} onClick={() => setType(value)} className={type === value ? 'seg-item-active' : 'seg-item'}>{label}</button>)}
             </div>
+            <span className="text-sm text-surface-500 dark:text-surface-400">{formatDate(todayISO(), 'MMMM')} so far</span>
           </div>
-          <div>
-            <h3 className="text-sm font-semibold text-surface-900 dark:text-surface-100 mb-4 flex items-center gap-2"><div className="w-2 h-2 rounded-full bg-emerald-500" /> Income Categories</h3>
-            <div className="space-y-2">
-              {incomeCats.map((cat) => (
-                <div key={cat.id} className="card-hover p-3 flex items-center justify-between animate-fade-in">
-                  <div className="flex items-center gap-3">
-                    <div className="w-8 h-8 rounded-lg flex items-center justify-center text-sm" style={{ backgroundColor: `${cat.color || presetColors[0]}20`, color: cat.color || presetColors[0] }}>
-                      {cat.icon || <Tags className="w-4 h-4" />}
-                    </div>
-                    <p className="text-sm font-medium text-surface-900 dark:text-surface-100">{cat.name}</p>
-                  </div>
-                  <div className="flex gap-1">
-                    <button onClick={() => openEdit(cat)} className="p-1.5 hover:bg-surface-100 dark:hover:bg-surface-800 rounded-lg"><Edit3 className="w-3.5 h-3.5 text-surface-400 dark:text-surface-500" /></button>
-                    <button onClick={() => handleDelete(cat.id)} className="p-1.5 hover:bg-red-50 dark:hover:bg-red-900/30 rounded-lg"><Trash2 className="w-3.5 h-3.5 text-red-400" /></button>
-                  </div>
-                </div>
-              ))}
-              {incomeCats.length === 0 && <p className="text-sm text-surface-500 dark:text-surface-400 text-center py-4">No income categories</p>}
-            </div>
-          </div>
+          {!rows.length && <p className="py-4 text-[15px] text-surface-500 dark:text-surface-400">No {type === 'income' ? 'income' : 'spending'} categories yet.</p>}
+          <ul className="divide-y divide-surface-200 dark:divide-surface-700">
+            {rows.map((c) => (
+              <li key={c.id}>
+                <button type="button" onClick={() => setEditing(c)} className={cn('group w-full flex items-center gap-3 py-2.5 text-left rounded-xl hover:bg-surface-50 dark:hover:bg-surface-800', isPart(c) && 'pl-8')}>
+                  <CategoryIcon icon={c.icon || c.name.charAt(0).toUpperCase()} color={c.color} className={isPart(c) ? '!w-9 !h-9 !text-base' : ''} />
+                  <span className="flex-1 min-w-0"><b className="block break-words">{c.name}</b><span className="block text-sm text-surface-500 dark:text-surface-400">{note(c)}</span></span>
+                  <b className="tabular-nums">{formatWhole(spent(c), month?.currency)}</b>
+                  <Pencil aria-hidden="true" className="w-4 h-4 mx-2 flex-shrink-0 text-surface-500 dark:text-surface-400" />
+                  <span className="sr-only">Edit</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          {!!summary?.to_review && (
+            <p className="mt-3 pt-3 border-t border-surface-200 dark:border-surface-700 text-sm text-surface-500 dark:text-surface-400">
+              {summary.to_review === 1 ? '1 transaction still needs' : `${summary.to_review} transactions still need`} a category. <Link to="/transactions?view=review" className="font-semibold underline text-primary-700 dark:text-primary-300">Review {summary.to_review === 1 ? 'it' : 'them'}</Link>
+            </p>
+          )}
         </div>
       )}
-      {totalPages > 1 && (
-        <div className="flex items-center justify-center gap-2 mt-6">
-          <button disabled={page <= 1} onClick={() => setPage(p => Math.max(1, p - 1))} className="btn-secondary px-3 py-1.5 text-xs disabled:opacity-50">Previous</button>
-          <span className="text-sm text-surface-500 dark:text-surface-400">Page {page} of {totalPages}</span>
-          <button disabled={page >= totalPages} onClick={() => setPage(p => Math.min(totalPages, p + 1))} className="btn-secondary px-3 py-1.5 text-xs disabled:opacity-50">Next</button>
-        </div>
-      )}
-
-      <Modal isOpen={showModal} onClose={() => setShowModal(false)} title={editing ? 'Edit Category' : 'New Category'}>
-        <form onSubmit={formSubmit(onSubmit)} className="space-y-4">
-          <div>
-            <label className="input-label">Name</label>
-            <input type="text" {...register('name')}
-              className="input-field" placeholder="Category name" />
-            {errors.name && <p className="text-xs text-red-500 mt-1">{errors.name.message}</p>}
-          </div>
-          <div>
-            <label className="input-label">Type</label>
-            <select {...register('type')} className="select-field">
-              <option value="expense">Expense</option>
-              <option value="income">Income</option>
-            </select>
-          </div>
-          <div>
-            <label className="input-label">Color</label>
-            <div className="flex gap-2 flex-wrap">
-              {presetColors.map((c) => (
-                <button key={c} type="button" onClick={() => setValue('color', c)}
-                  className={cn('w-8 h-8 rounded-lg border-2 transition-all', formColor === c ? 'border-surface-900 scale-110' : 'border-transparent')}
-                  style={{ backgroundColor: c }} />
-              ))}
-            </div>
-          </div>
-          <div className="flex justify-end gap-3 pt-2">
-            <button type="button" onClick={() => setShowModal(false)} className="btn-secondary">Cancel</button>
-            <button type="submit" className="btn-primary">{editing ? 'Update' : 'Create'}</button>
-          </div>
-        </form>
-      </Modal>
+      <CategoryModal category={editing} categories={all} onClose={() => setEditing(null)} onSaved={load} />
     </section>
   );
 }

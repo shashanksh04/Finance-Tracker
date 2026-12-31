@@ -36,9 +36,14 @@ def process_recurring_transactions():
 
 
 async def _process_recurring():
+    from app.services.push_service import PushService, messages_for
     async with async_session_factory() as db:
         service = RecurringService(db)
         processed = await service.process_due()
+        await db.commit()
+        # After the commit, so a notification never opens the app before its alert exists.
+        for alert in service.alerts:
+            await PushService(db).send(alert.user_id, messages_for([alert]))
         await db.commit()
         print(f"Processed {len(processed)} recurring transactions")
 

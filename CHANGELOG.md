@@ -20,6 +20,55 @@ were never given release notes at the time; they are recorded here for the first
   public in this repository, or replaces `SECRET_KEY` on every run. It now also finishes: it always
   stopped before setting up nginx. It installs pgvector and starts the background worker and scheduler.
 
+### Changed
+
+- **New look and menu.** New colors, type, buttons and forms on every page, in light and dark. The 15-item
+  menu is now seven sections: Home, Transactions, Upcoming (Timeline, Calendar, Repeating), Plan
+  (budgets and goals), Insights (Spending, Net worth), Accounts and Copilot. Settings opens from your name and
+  holds Categories and Admin; Alerts opens from the bell. Phones get a bottom bar. Old links still work.
+- **One search box** (⌘K or Ctrl K) searches transactions, asks Copilot or opens a page. Searching while
+  already on Transactions used to do nothing.
+- **Account balances in the sidebar** update live, with a separate total for each currency.
+- **New Home.** It answers one question first: does your checking money last through the next 30 days of
+  known bills, repeating payments and card statements? It names the lowest balance and the day. Below
+  that: what needs you (overdue bills, cards due, budgets nearly used, missing categories), shortcuts,
+  spending, months, budgets, what's coming up and recent transactions. Totals no longer add different
+  currencies together; Home says which currencies it leaves out.
+- **New Transactions.** Money in, out and kept this month; one search over name, category and account; a
+  "To review" list where you choose missing categories in place; and a day-by-day list on phones. Amounts
+  show in their account's currency. Editing and deleting now happen in one form.
+- **New Upcoming.** The Timeline replaces Bills and Cashflow: every known bill, paycheck and card payment in
+  order, with what each one leaves. It uses the same forecast as Home, so the two always agree, and counts
+  overdue bills and card statements, which Cashflow left out. The Calendar shows names, planned items and
+  overdue bills, and fits on phones. Recurring is now called Repeating.
+- **Paying a bill takes the money out of an account.** Marking a bill paid used to change no balance. You now
+  choose the account, or say the payment is already in Transactions, and can undo it.
+- **New Accounts.** What you have, what you owe and the net total in one currency, with other currencies
+  listed apart, and each card's amount due, dates and credit used.
+- **New Plan page.** Budgets and goals are on one page, with one figure for what is left to spend. It says
+  whether your repeating transfers to savings are enough to reach your goals on time.
+- **New Insights.** Spending compares a month, quarter or year with the one before, up to the same day, and
+  lists where you spent most. Net worth shows its change every month and the accounts behind it. The
+  "AI Budget Advisor" list is gone from the page.
+- **"Worth knowing" on Insights finds more:** a monthly charge that went up, a charge that looks like a new
+  subscription, and a category that rose three months in a row. Each links to its transactions. It is worked
+  out from your records each time the page opens, without AI.
+- **New Settings, Categories, Alerts and Admin pages.** Settings is one page. The theme can follow the
+  device. Categories show what each came to this month, and can have an icon and be part of another
+  category. Alerts say what happened in plain words, link to the page that settles them, and can all be
+  marked as read at once.
+- **New sign-in and first-time setup.** Problems show next to the form. A new account now starts with its
+  currency, accounts, pay and bills instead of a tour of the menu. The first account no longer has to be
+  in rupees.
+- **Importing a bank file works for ordinary files.** It now asks which account the rows belong to; without
+  an account column every row used to be left out. Deposits and refunds are money in instead of spending, you
+  can say what amounts without a minus mean, and changes to the matched columns show in the check before
+  importing. Rows marked "debit" with a minus no longer raise the balance. Old `.xls` files, which never
+  worked, are no longer offered.
+- **New Copilot page.** A suggested change is shown as a card with its amount, account, category and date
+  before you say yes. The chat stays while you visit other pages and is cleared when you sign out. The two
+  voice settings are remembered on the device.
+
 ### Added
 
 - **Native iPhone app** — a SwiftUI app in `ios/` for transactions, splits, transfers, accounts, card
@@ -59,6 +108,22 @@ were never given release notes at the time; they are recorded here for the first
 
 ### Fixed
 
+- **Four alert switches did nothing.** Low balance (checking accounts, under an amount you choose), unusual
+  spending, paused repeating payments and the monthly summary now work. "Spending limit", which repeated
+  the budget alert, is gone.
+- **Alert settings could be saved twice**, after which changing one failed. Paying or deleting a bill now
+  clears its alert.
+- **Copilot** showed raw server errors and its own routing notes, stopped answering when its memory search
+  failed, added different currencies together, and used another account or today's date without saying so when
+  it did not recognize the one you gave. Marking a bill paid there now asks which account paid it.
+- Changing a saved category's type was ignored; the form no longer offers it.
+- **Budgets, Insights and net worth added different currencies together.** They now count the accounts in
+  your chosen currency and say which others are left out.
+- **Top merchants listed paychecks and transfers.** Only spending counts now. Choosing quarters in Insights
+  works too; it used to ignore which quarter.
+- **A goal due within a month asked for more than was left to save.**
+- A payment scheduled for a bill was missing from the forecast, along with the bill.
+- Attaching a photo or PDF to a bill always failed.
 - **Changing the currency** in Settings now takes effect straight away. Amounts kept the old symbol until
   the page was reloaded. Alert thresholds use your currency too, not always dollars.
 - **Cash flow forecast.** Spending on a card is no longer subtracted as well as the planned payment to

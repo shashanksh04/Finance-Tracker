@@ -1,225 +1,190 @@
-import { useState, useEffect } from 'react';
-import { useForm } from 'react-hook-form';
-import { zodResolver } from '@hookform/resolvers/zod';
-import { User, Lock, Bell, Palette, LogOut, Save, DollarSign, Sun, Moon } from 'lucide-react';
-import { useAuthStore } from '../store/authStore';
-import { useThemeStore } from '../store/themeStore';
-import { authApi } from '../services/api';
-import { PushSettings } from '../components/PushSettings';
-import { PageHeader } from '../components/ui/PageHeader';
-import { CURRENCIES } from '../utils/format';
-import { profileSchema, passwordSchema, ProfileForm, PasswordForm } from '../utils/validation';
+import { useCallback, useEffect, useId, useState } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { ChartColumn, ChevronRight, Lock, Plus } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { useNavigate } from 'react-router-dom';
-import { cn } from '../utils/format';
+import { CategoryIcon } from '../components/CategoryIcon';
+import { CategoryModal } from '../components/CategoryModal';
+import { HomeCard } from '../components/home/SpendingCards';
+import { PasswordModal } from '../components/PasswordModal';
+import { PushSettings } from '../components/PushSettings';
+import { LoadingSpinner } from '../components/ui/LoadingSpinner';
+import { PageHeader } from '../components/ui/PageHeader';
+import { Switch } from '../components/ui/Switch';
+import { alertsApi, authApi, categoriesApi, toList } from '../services/api';
+import { useAuthStore } from '../store/authStore';
+import { Theme, useThemeStore } from '../store/themeStore';
+import type { AlertPreference, Category } from '../types';
+import { ALERT_KINDS } from '../utils/alerts';
+import { CURRENCIES, getErrorMessage } from '../utils/format';
+
+const THEMES: [Theme, string][] = [['light', 'Light'], ['dark', 'Dark'], ['device', 'Match device']];
+const NOTE = 'text-sm text-surface-500 dark:text-surface-400';
+
+function Profile() {
+  const id = useId();
+  const user = useAuthStore((s) => s.user);
+  const [name, setName] = useState(user?.full_name || '');
+  const [busy, setBusy] = useState(false);
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const { data } = await authApi.updateProfile({ full_name: name.trim() });
+      useAuthStore.setState({ user: data });
+      toast.success('Name saved');
+    } catch (err) { toast.error(getErrorMessage(err, 'Could not save your name')); } finally { setBusy(false); }
+  };
+  return (
+    <HomeCard title="Profile">
+      <form onSubmit={save} className="space-y-4">
+        <div>
+          <label htmlFor={`${id}-name`} className="input-label">Name</label>
+          <input id={`${id}-name`} type="text" autoComplete="name" maxLength={120} value={name} onChange={(e) => setName(e.target.value)} className="input-field" />
+        </div>
+        <div><span className="input-label">Email</span><p className="break-words">{user?.email}</p></div>
+        <button type="submit" disabled={busy || !name.trim() || name.trim() === user?.full_name} className="btn-primary">Save</button>
+      </form>
+    </HomeCard>
+  );
+}
+
+function Appearance() {
+  const id = useId();
+  const { darkMode, matchDevice, setTheme } = useThemeStore();
+  const theme = matchDevice ? 'device' : darkMode ? 'dark' : 'light';
+  const currency = useAuthStore((s) => s.user?.settings?.currency) || 'INR';
+  const [busy, setBusy] = useState(false);
+  const choose = async (code: string) => {
+    setBusy(true);
+    try {
+      const { data } = await authApi.updateProfile({ settings: { currency: code } });
+      useAuthStore.setState({ user: data });
+      toast.success(`Totals are now in ${CURRENCIES.find((c) => c.code === code)?.name}`);
+    } catch (err) { toast.error(getErrorMessage(err, 'Could not change the currency')); } finally { setBusy(false); }
+  };
+  return (
+    <HomeCard title="Appearance">
+      <div role="group" aria-label="Theme" className="seg">
+        {THEMES.map(([value, label]) => <button key={value} type="button" aria-pressed={theme === value} onClick={() => setTheme(value)} className={theme === value ? 'seg-item-active' : 'seg-item'}>{label}</button>)}
+      </div>
+      <div className="mt-5 pt-4 border-t border-surface-200 dark:border-surface-700">
+        <label htmlFor={`${id}-currency`} className="input-label">Main currency</label>
+        <select id={`${id}-currency`} value={currency} disabled={busy} onChange={(e) => choose(e.target.value)} className="select-field">
+          {CURRENCIES.map((c) => <option key={c.code} value={c.code}>{c.name} ({c.symbol})</option>)}
+        </select>
+        <p className={`mt-2 ${NOTE}`}>Changes how totals are shown. It doesn't convert amounts or change your accounts.</p>
+      </div>
+    </HomeCard>
+  );
+}
+
+function Alerts() {
+  const id = useId();
+  const [prefs, setPrefs] = useState<AlertPreference[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const load = useCallback(() => {
+    setFailed(false);
+    alertsApi.getPreferences().then(({ data }) => setPrefs(data)).catch(() => setFailed(true));
+  }, []);
+  useEffect(load, [load]);
+
+  const save = async (pref: AlertPreference, change: Partial<AlertPreference>) => {
+    const put = (next: Partial<AlertPreference>) => setPrefs((all) => all && all.map((p) => (p.alert_type === pref.alert_type ? { ...p, ...next } : p)));
+    put(change);
+    try {
+      await alertsApi.updatePreference(pref.alert_type, { enabled: change.enabled ?? pref.enabled, ...(change.threshold != null && { threshold: change.threshold }) });
+    } catch (err) {
+      put(pref);
+      toast.error(getErrorMessage(err, 'Could not change the alert'));
+    }
+  };
+
+  return (
+    <HomeCard title="Alerts">
+      {!prefs ? (failed ? <p className={NOTE}>Your alerts couldn't load. <button type="button" onClick={load} className="text-link">Try again</button></p> : <LoadingSpinner />) : (
+        <ul className="divide-y divide-surface-200 dark:divide-surface-700">
+          {prefs.filter((p) => ALERT_KINDS[p.alert_type]).map((p) => (
+            <li key={p.alert_type}>
+              <Switch label={ALERT_KINDS[p.alert_type].label} note={ALERT_KINDS[p.alert_type].note} checked={p.enabled} onChange={(enabled) => save(p, { enabled })} />
+              {p.default_threshold != null && p.enabled && (
+                <div className="pb-3">
+                  <label htmlFor={`${id}-${p.alert_type}`} className="sr-only">Amount for {ALERT_KINDS[p.alert_type].label}</label>
+                  <input id={`${id}-${p.alert_type}`} type="number" inputMode="decimal" min="0" step="any" defaultValue={p.threshold ?? p.default_threshold} key={p.threshold ?? p.default_threshold}
+                    onBlur={(e) => {
+                      const amount = e.target.valueAsNumber;
+                      if (Number.isNaN(amount) || amount < 0) e.target.value = String(p.threshold ?? p.default_threshold);
+                      else if (amount !== (p.threshold ?? p.default_threshold)) save(p, { threshold: amount });
+                    }}
+                    onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} className="input-field !w-36" />
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </HomeCard>
+  );
+}
+
+function Categories() {
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [editing, setEditing] = useState<Category | 'expense' | null>(null);
+  const load = useCallback(() => { categoriesApi.getAll().then(({ data }) => setCategories(toList(data))).catch(() => {}); }, []);
+  useEffect(load, [load]);
+  const chip = 'inline-flex items-center gap-2 min-h-[44px] pl-1.5 pr-4 rounded-full text-sm font-semibold';
+  return (
+    <HomeCard title="Categories" to="/categories" linkText="Manage">
+      <div className="flex flex-wrap gap-2">
+        {categories.map((c) => (
+          <button key={c.id} type="button" onClick={() => setEditing(c)} className={`${chip} bg-surface-100 dark:bg-surface-800 hover:bg-surface-200 dark:hover:bg-surface-700`}>
+            <CategoryIcon icon={c.icon || c.name.charAt(0).toUpperCase()} color={c.color} className="!w-8 !h-8 !text-base" /> {c.name}
+          </button>
+        ))}
+        <button type="button" onClick={() => setEditing('expense')} className={`${chip} !pl-4 bg-primary-50 dark:bg-primary-900 text-primary-700 dark:text-primary-300`}><Plus aria-hidden="true" className="w-4 h-4" /> Add</button>
+      </div>
+      <CategoryModal category={editing} categories={categories} onClose={() => setEditing(null)} onSaved={load} />
+    </HomeCard>
+  );
+}
 
 export function SettingsPage() {
-  const { user, logout, loadUser } = useAuthStore();
-  const { darkMode, setDarkMode } = useThemeStore();
+  const { user, logout } = useAuthStore();
   const navigate = useNavigate();
-  const [activeTab, setActiveTab] = useState('profile');
-  const [currencyCode, setCurrencyCode] = useState(user?.settings?.currency || 'INR');
-  useEffect(() => { if (user?.settings?.currency) setCurrencyCode(user.settings.currency); }, [user?.settings?.currency]);
-  useEffect(() => { if (user) profileMethods.reset({ full_name: user.full_name || '' }); }, [user?.full_name]);
+  const { hash } = useLocation();
+  const [changingPassword, setChangingPassword] = useState(false);
 
-  const profileMethods = useForm<ProfileForm>({
-    resolver: zodResolver(profileSchema),
-    values: { full_name: user?.full_name || '' },
-  });
-
-  const passwordMethods = useForm<PasswordForm>({
-    resolver: zodResolver(passwordSchema),
-    defaultValues: { current_password: '', new_password: '', confirm_password: '' },
-  });
-
-  const [saving, setSaving] = useState(false);
-
-  const onUpdateProfile = async (data: ProfileForm) => {
-    setSaving(true);
-    try {
-      await authApi.updateProfile(data);
-      await loadUser();
-      toast.success('Profile updated');
-    } catch (err: any) { toast.error(err?.response?.data?.detail || 'Failed to update profile'); } finally { setSaving(false); }
-  };
-
-  const updateCurrency = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSaving(true);
-    try {
-      await authApi.updateProfile({ settings: { currency: currencyCode } });
-      await loadUser();
-      toast.success(`Currency changed to ${CURRENCIES.find(c => c.code === currencyCode)?.symbol} ${currencyCode}`);
-    } catch (err: any) { toast.error(err?.response?.data?.detail || 'Failed to update currency'); } finally { setSaving(false); }
-  };
-
-  const onChangePassword = async (data: PasswordForm) => {
-    setSaving(true);
-    try {
-      await authApi.changePassword(data.current_password, data.new_password);
-      toast.success('Password changed');
-      passwordMethods.reset({ current_password: '', new_password: '', confirm_password: '' });
-    } catch (err: any) { toast.error(err?.response?.data?.detail || 'Failed to change password'); } finally { setSaving(false); }
-  };
-
-  const tabs = [
-    { id: 'profile', label: 'Profile', icon: User },
-    { id: 'currency', label: 'Currency', icon: DollarSign },
-    { id: 'security', label: 'Security', icon: Lock },
-    { id: 'notifications', label: 'Notifications', icon: Bell },
-    { id: 'appearance', label: 'Appearance', icon: Palette },
-  ];
+  // "Alert settings" on the Alerts page leads straight to them.
+  useEffect(() => { if (hash) document.getElementById(hash.slice(1))?.scrollIntoView(); }, [hash]);
 
   return (
     <section className="page-container">
-      <PageHeader title="Settings" subtitle="Manage your account and preferences" />
-
-      <div className="flex flex-col lg:flex-row gap-6">
-        <div className="w-full lg:w-56 flex-shrink-0">
-          <div className="card p-2 space-y-1">
-            {tabs.map((tab) => (
-              <button key={tab.id} onClick={() => setActiveTab(tab.id)}
-                className={activeTab === tab.id ? 'sidebar-link-active w-full' : 'sidebar-link-inactive w-full'}>
-                <tab.icon className="w-4 h-4" /> {tab.label}
-              </button>
-            ))}
-            <hr className="my-2 border-surface-200 dark:border-surface-700" />
-            <button onClick={() => { logout(); navigate('/login'); }}
-              className="sidebar-link-inactive w-full text-red-500 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/30">
-              <LogOut className="w-4 h-4" /> Sign Out
-            </button>
-          </div>
+      <PageHeader title="Settings" subtitle="Your profile, alerts and categories" />
+      <div className="grid items-start gap-4 lg:gap-5 lg:grid-cols-2">
+        {/* On phones both columns join into one, with security and admin last. */}
+        <div className="max-lg:contents lg:space-y-5 min-w-0">
+          <Profile />
+          <Appearance />
+          <HomeCard title="Security" className="max-lg:order-1">
+            <div className="flex flex-wrap gap-3">
+              <button type="button" onClick={() => setChangingPassword(true)} className="btn-secondary"><Lock aria-hidden="true" className="w-4 h-4" /> Change password</button>
+              <button type="button" onClick={() => { logout(); navigate('/login'); }} className="btn-ghost !text-red-600 dark:!text-red-400 bg-red-50 dark:bg-red-900/30">Sign out</button>
+            </div>
+          </HomeCard>
+          {user?.is_admin && (
+            <Link to="/admin" className="card flex items-center gap-4 p-5 max-lg:order-1">
+              <CategoryIcon icon={ChartColumn} color="#7A5AF5" />
+              <span className="flex-1 min-w-0"><span className="card-title block">Admin</span><span className={`block ${NOTE}`}>Accounts and sign-ins. Only admins see this.</span></span>
+              <ChevronRight aria-hidden="true" className="w-5 h-5 text-surface-500 dark:text-surface-400" />
+            </Link>
+          )}
         </div>
-
-        <div className="flex-1 max-w-lg">
-          {activeTab === 'profile' && (
-            <div className="card p-6">
-              <h3 className="text-lg font-semibold text-surface-900 dark:text-surface-100 mb-6">Profile Information</h3>
-              <form onSubmit={profileMethods.handleSubmit(onUpdateProfile)} className="space-y-4">
-                <div>
-                  <label className="input-label">Email</label>
-                  <input type="email" value={user?.email || ''} disabled className="input-field opacity-60" />
-                </div>
-                <div>
-                  <label className="input-label">Full Name</label>
-                  <input type="text" {...profileMethods.register('full_name')}
-                    className="input-field" />
-                  {profileMethods.formState.errors.full_name && <p className="text-xs text-red-500 mt-1">{profileMethods.formState.errors.full_name.message}</p>}
-                </div>
-                <button type="submit" disabled={saving} className="btn-primary">
-                  <Save className="w-4 h-4" /> Save Changes
-                </button>
-              </form>
-            </div>
-          )}
-
-          {activeTab === 'currency' && (
-            <div className="card p-6">
-              <h3 className="text-lg font-semibold text-surface-900 dark:text-surface-100 mb-2">Default Currency</h3>
-              <p className="text-sm text-surface-500 dark:text-surface-400 mb-6">Choose your preferred currency for displaying amounts across the app.</p>
-              <form onSubmit={updateCurrency}>
-                <div className="grid grid-cols-1 gap-3 mb-6">
-                  {CURRENCIES.map((c) => (
-                    <label key={c.code}
-                      className={`flex items-center gap-4 p-4 rounded-xl border-2 cursor-pointer transition-all ${
-                        currencyCode === c.code
-                          ? 'border-primary-500 bg-primary-50 dark:bg-primary-900/30'
-                          : 'border-surface-200 dark:border-surface-700 hover:border-surface-300 dark:hover:border-surface-600'
-                      }`}>
-                      <input type="radio" name="currency" value={c.code}
-                        checked={currencyCode === c.code}
-                        onChange={() => setCurrencyCode(c.code)}
-                        className="sr-only" />
-                      <div className={`w-10 h-10 rounded-xl flex items-center justify-center text-lg font-bold ${
-                        currencyCode === c.code ? 'bg-primary-500 text-white' : 'bg-surface-100 dark:bg-surface-800 text-surface-600 dark:text-surface-400'
-                      }`}>
-                        {c.symbol}
-                      </div>
-                      <div className="flex-1">
-                        <p className="font-medium text-surface-900 dark:text-surface-100">{c.code}</p>
-                        <p className="text-sm text-surface-500 dark:text-surface-400">{c.name}</p>
-                      </div>
-                      {currencyCode === c.code && (
-                        <div className="w-6 h-6 rounded-full bg-primary-500 flex items-center justify-center">
-                          <svg className="w-3.5 h-3.5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" /></svg>
-                        </div>
-                      )}
-                    </label>
-                  ))}
-                </div>
-                <button type="submit" disabled={saving} className="btn-primary">
-                  <Save className="w-4 h-4" /> Save Currency
-                </button>
-              </form>
-            </div>
-          )}
-
-          {activeTab === 'security' && (
-            <div className="card p-6">
-              <h3 className="text-lg font-semibold text-surface-900 dark:text-surface-100 mb-6">Change Password</h3>
-              <form onSubmit={passwordMethods.handleSubmit(onChangePassword)} className="space-y-4">
-                <div>
-                  <label className="input-label">Current Password</label>
-                  <input type="password" {...passwordMethods.register('current_password')}
-                    className="input-field" />
-                  {passwordMethods.formState.errors.current_password && <p className="text-xs text-red-500 mt-1">{passwordMethods.formState.errors.current_password.message}</p>}
-                </div>
-                <div>
-                  <label className="input-label">New Password</label>
-                  <input type="password" {...passwordMethods.register('new_password')}
-                    className="input-field" />
-                  {passwordMethods.formState.errors.new_password && <p className="text-xs text-red-500 mt-1">{passwordMethods.formState.errors.new_password.message}</p>}
-                </div>
-                <div>
-                  <label className="input-label">Confirm New Password</label>
-                  <input type="password" {...passwordMethods.register('confirm_password')}
-                    className="input-field" />
-                  {passwordMethods.formState.errors.confirm_password && <p className="text-xs text-red-500 mt-1">{passwordMethods.formState.errors.confirm_password.message}</p>}
-                </div>
-                <button type="submit" disabled={saving} className="btn-primary">
-                  <Lock className="w-4 h-4" /> Update Password
-                </button>
-              </form>
-            </div>
-          )}
-
-          {activeTab === 'notifications' && (
-            <>
-            <PushSettings />
-            <div className="card p-6">
-              <h3 className="text-lg font-semibold text-surface-900 dark:text-surface-100 mb-6">Notification Preferences</h3>
-              <p className="text-sm text-surface-500 dark:text-surface-400 mb-4">Configure your alert preferences in the Alerts page.</p>
-              <button onClick={() => navigate('/alerts')} className="btn-primary">
-                <Bell className="w-4 h-4" /> Go to Alert Preferences
-              </button>
-            </div>
-            </>
-          )}
-
-          {activeTab === 'appearance' && (
-            <div className="card p-6">
-              <h3 className="text-lg font-semibold text-surface-900 dark:text-surface-100 mb-2">Appearance</h3>
-              <p className="text-sm text-surface-500 dark:text-surface-400 mb-6">Choose between light and dark mode.</p>
-              <div className="flex gap-4">
-                <button onClick={() => setDarkMode(false)}
-                  className={cn('flex-1 flex flex-col items-center gap-3 p-6 rounded-xl border-2 transition-all',
-                    !darkMode ? 'border-primary-500 bg-primary-50 dark:bg-primary-900/30' : 'border-surface-200 dark:border-surface-700 hover:border-surface-300 dark:hover:border-surface-600'
-                  )}>
-                  <Sun className="w-8 h-8 text-amber-500" />
-                  <span className={cn('text-sm font-semibold', !darkMode ? 'text-primary-700 dark:text-primary-300' : 'text-surface-700 dark:text-surface-300')}>Light</span>
-                </button>
-                <button onClick={() => setDarkMode(true)}
-                  className={cn('flex-1 flex flex-col items-center gap-3 p-6 rounded-xl border-2 transition-all',
-                    darkMode ? 'border-primary-500 bg-primary-50 dark:bg-primary-900/30' : 'border-surface-200 dark:border-surface-700 hover:border-surface-300 dark:hover:border-surface-600'
-                  )}>
-                  <Moon className="w-8 h-8 text-indigo-500" />
-                  <span className={cn('text-sm font-semibold', darkMode ? 'text-primary-700 dark:text-primary-300' : 'text-surface-700 dark:text-surface-300')}>Dark</span>
-                </button>
-              </div>
-            </div>
-          )}
+        <div className="max-lg:contents lg:space-y-5 min-w-0">
+          <div id="alerts" className="scroll-mt-4"><Alerts /></div>
+          <PushSettings />
+          <Categories />
         </div>
       </div>
+      <PasswordModal isOpen={changingPassword} onClose={() => setChangingPassword(false)} />
     </section>
   );
 }

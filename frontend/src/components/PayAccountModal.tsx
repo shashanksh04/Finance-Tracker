@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { accountsApi, transactionsApi, toList } from '../services/api';
 import { Account } from '../types';
 import { Modal } from './ui/Modal';
-import { cn, formatCurrency, getErrorMessage, todayISO } from '../utils/format';
+import { cn, formatCurrency, getErrorMessage, inputAmount, todayISO } from '../utils/format';
 import toast from 'react-hot-toast';
 
 interface PayAccountModalProps {
@@ -24,7 +24,7 @@ export function PayAccountModal({ account, onClose, onPaid }: PayAccountModalPro
     let cancelled = false;
     setSources(null);
     setFromId('');
-    setAmount(account.statement?.amount_due ? String(account.statement.amount_due) : account.balance < 0 ? String(-account.balance) : '');
+    setAmount(account.statement?.amount_due ? inputAmount(account.statement.amount_due) : account.balance < 0 ? inputAmount(-account.balance) : '');
     setDate(todayISO());
     accountsApi.getAll().then(({ data }) => {
       if (cancelled) return;
@@ -71,7 +71,7 @@ export function PayAccountModal({ account, onClose, onPaid }: PayAccountModalPro
             <select id="pay-from" value={fromId} onChange={(e) => setFromId(e.target.value)} className="select-field" required>
               {(sources || []).map((a) => <option key={a.id} value={a.id}>{a.name} ({formatCurrency(a.balance, a.currency)})</option>)}
             </select>
-            {sources?.length === 0 && <p className="text-xs text-red-500 mt-1">No {account.currency} account to pay from. If an account shows the wrong currency, edit it first.</p>}
+            {sources?.length === 0 && <p className="text-sm text-red-600 dark:text-red-400 mt-1">No {account.currency} account to pay from. If an account shows the wrong currency, edit it first.</p>}
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
@@ -86,9 +86,9 @@ export function PayAccountModal({ account, onClose, onPaid }: PayAccountModalPro
           {choices.length > 0 && (
             <div className="flex flex-wrap gap-2">
               {choices.map((c) => (
-                <button key={c.label} type="button" aria-pressed={Number(amount) === c.value} onClick={() => setAmount(String(c.value))}
-                  className={cn('px-3 py-1.5 rounded-lg text-xs font-medium border', Number(amount) === c.value
-                    ? 'border-primary-500 text-primary-600 dark:text-primary-400' : 'border-surface-200 dark:border-surface-700 text-surface-600 dark:text-surface-400')}>
+                <button key={c.label} type="button" aria-pressed={Number(amount) === c.value} onClick={() => setAmount(inputAmount(c.value))}
+                  className={cn('min-h-[44px] px-4 rounded-full text-sm font-semibold border', Number(amount) === c.value
+                    ? 'border-primary-500 bg-primary-50 dark:bg-primary-900/30 text-primary-700 dark:text-primary-300' : 'border-surface-200 dark:border-surface-700 text-surface-600 dark:text-surface-400')}>
                   {c.label} {formatCurrency(c.value, account.currency)}
                 </button>
               ))}

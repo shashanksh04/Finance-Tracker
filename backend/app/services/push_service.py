@@ -14,7 +14,10 @@ logger = logging.getLogger(__name__)
 
 # The server posts to the address a browser hands it, so only real push services are allowed.
 PUSH_HOSTS = ("push.apple.com", "fcm.googleapis.com", "push.services.mozilla.com", "notify.windows.com")
-PAGES = {"budget_exceeded": "/budgets", "spending_limit": "/budgets", "bill_due": "/bills", "card_due": "/accounts", "goal_milestone": "/goals"}
+PAGES = {
+    "budget_exceeded": "/budgets", "bill_due": "/bills", "card_due": "/accounts", "goal_milestone": "/budgets", "account_low": "/bills",
+    "unusual_spending": "/transactions", "recurring_failed": "/recurring", "monthly_summary": "/analysis",
+}
 MAX_SEPARATE = 3
 
 

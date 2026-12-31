@@ -17,6 +17,7 @@ router = APIRouter(prefix="/api/transactions", tags=["Transactions"])
 async def list_transactions(
     account_id: Optional[str] = Query(None),
     category_id: Optional[str] = Query(None),
+    uncategorized: bool = Query(False),
     type: Optional[str] = Query(None),
     start_date: Optional[date] = Query(None),
     end_date: Optional[date] = Query(None),
@@ -33,7 +34,7 @@ async def list_transactions(
 ):
     from app.schemas.transaction import TransactionFilterParams
     filters = TransactionFilterParams(
-        account_id=account_id, category_id=category_id, type=type,
+        account_id=account_id, category_id=category_id, uncategorized=uncategorized, type=type,
         start_date=start_date, end_date=end_date, min_amount=min_amount,
         max_amount=max_amount, merchant=merchant, search=search,
         page=page, page_size=page_size, sort_by=sort_by, sort_order=sort_order,

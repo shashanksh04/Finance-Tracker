@@ -30,6 +30,7 @@ def _stored(shares: list[tuple[str | None, Decimal]]) -> list[dict]:
 class RecurringService:
     def __init__(self, db: AsyncSession):
         self.db = db
+        self.alerts = []  # about payments that process_due had to pause
 
     async def create(self, user_id: str, data: RecurringCreate) -> dict:
         if data.type == "transfer":
@@ -163,6 +164,13 @@ class RecurringService:
             if problem := self._cannot_post(item, all_accounts):
                 logger.warning("Pausing recurring %s: %s", item.id, problem)
                 item.is_active = False
+                from app.services.alert_service import AlertService
+                alert = await AlertService(self.db).notice(
+                    item.user_id, "recurring_failed", f"{item.description} was paused",
+                    f"It couldn't be added because {problem}. Fix it on the Repeating page, then turn it back on.", "warning",
+                )
+                if alert:
+                    self.alerts.append(alert)
                 continue
             amount = item.amount
             if item.pays_amount_due:
@@ -223,7 +231,7 @@ class RecurringService:
         if item.type == "transfer":
             used.append(accounts.get(item.to_account_id))
         if any(a is None or a.user_id != item.user_id or a.deleted_at for a in used):
-            return "its account is missing or not owned by the user"
+            return "its account is missing"
         if len({a.currency for a in used}) > 1:
             return "its accounts no longer share a currency"
         if item.pays_amount_due and not has_statement(accounts[item.to_account_id]):

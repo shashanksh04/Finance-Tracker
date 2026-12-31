@@ -10,7 +10,8 @@ from app.models.goal import Goal
 from app.models.account import Account
 from app.services.analysis_service import AnalysisService
 from app.services.splits import LINE_AMOUNT, LINE_CATEGORY, by_category, in_category, load_shares
-from app.core.currency import get_currency_symbol
+from app.services.one_currency import accounts_in_one_currency
+from app.core.currency import CURRENCY_SYMBOLS, get_currency_symbol
 
 
 def _escape_like(value: str) -> str:
@@ -62,9 +63,11 @@ async def get_spending_by_category(
         start = today.replace(day=1)
         end = (start + timedelta(days=32)).replace(day=1)
 
+    currency, accounts, others = await accounts_in_one_currency(db, user_id)
     where = [
         Transaction.user_id == user_id,
         Transaction.deleted_at.is_(None),
+        Transaction.account_id.in_([a.id for a in accounts]),
         Transaction.date >= start,
         Transaction.date < end,
         Transaction.type == type,
@@ -91,7 +94,7 @@ async def get_spending_by_category(
         for c in cats.scalars().all():
             cat_map[c.id] = c
 
-    sym = _currency_symbol(user)
+    sym = CURRENCY_SYMBOLS.get(currency, f"{currency} ")
     items = []
     total_spent = 0
     for r in rows:
@@ -109,6 +112,8 @@ async def get_spending_by_category(
     return {
         "period": period,
         "type": type,
+        "currency": currency,
+        "currencies_left_out": others,
         "total": round(total_spent, 2),
         "formatted_total": f"{sym}{total_spent:.2f}",
         "items": items,
@@ -167,15 +172,18 @@ async def get_recent_transactions(
     result = await db.execute(query)
     txns = result.scalars().all()
     shares = await load_shares(db, [t.id for t in txns if t.is_split])
-    sym = _currency_symbol(user)
+    accounts = {a.id: a for a in (await db.execute(select(Account).where(Account.user_id == user_id))).scalars()}
 
     items = []
     for t in txns:
+        account = accounts[t.account_id]
+        sym = CURRENCY_SYMBOLS.get(account.currency, f"{account.currency} ")
         items.append({
             "id": t.id,
             "description": t.description,
             "amount": float(t.amount),
             "formatted": f"{sym}{float(t.amount):.2f}",
+            "account": account.name,
             "type": t.type,
             "merchant": t.merchant,
             "date": t.date.isoformat() if t.date else None,
@@ -316,13 +324,15 @@ async def get_goal_spending_impact(
     )
     goals = result.scalars().all()
 
+    _, accounts, _ = await accounts_in_one_currency(db, user_id)
+    mine = Transaction.account_id.in_([a.id for a in accounts])
     expense_r = await db.execute(
         select(func.coalesce(func.sum(Transaction.amount), 0))
-        .where(Transaction.user_id == user_id, Transaction.deleted_at.is_(None), Transaction.date >= month_start, Transaction.date < month_end, Transaction.type == "expense")
+        .where(mine, Transaction.user_id == user_id, Transaction.deleted_at.is_(None), Transaction.date >= month_start, Transaction.date < month_end, Transaction.type == "expense")
     )
     income_r = await db.execute(
         select(func.coalesce(func.sum(Transaction.amount), 0))
-        .where(Transaction.user_id == user_id, Transaction.deleted_at.is_(None), Transaction.date >= month_start, Transaction.date < month_end, Transaction.type == "income")
+        .where(mine, Transaction.user_id == user_id, Transaction.deleted_at.is_(None), Transaction.date >= month_start, Transaction.date < month_end, Transaction.type == "income")
     )
     monthly_expense = float(expense_r.scalar() or 0)
     monthly_income = float(income_r.scalar() or 0)

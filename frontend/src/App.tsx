@@ -9,17 +9,16 @@ import { DashboardPage } from './pages/DashboardPage';
 import { TransactionsPage } from './pages/TransactionsPage';
 import { AccountsPage } from './pages/AccountsPage';
 import { CategoriesPage } from './pages/CategoriesPage';
-import { BudgetsPage } from './pages/BudgetsPage';
-import { GoalsPage } from './pages/GoalsPage';
-import { BillsPage } from './pages/BillsPage';
+import { PlanPage } from './pages/PlanPage';
+import { UpcomingPage } from './pages/UpcomingPage';
 import { RecurringPage } from './pages/RecurringPage';
-import { AnalysisPage } from './pages/AnalysisPage';
-import { ReportsPage } from './pages/ReportsPage';
+import { InsightsPage } from './pages/InsightsPage';
+import { NetWorthPage } from './pages/NetWorthPage';
 import { CalendarPage } from './pages/CalendarPage';
-import { CashflowPage } from './pages/CashflowPage';
 import { CopilotPage } from './pages/CopilotPage';
 import { AlertsPage } from './pages/AlertsPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { MorePage } from './pages/MorePage';
 import { AdminPage } from './pages/AdminPage';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
@@ -57,16 +56,17 @@ export default function App() {
           <Route path="transactions" element={<TransactionsPage />} />
           <Route path="accounts" element={<AccountsPage />} />
           <Route path="categories" element={<CategoriesPage />} />
-          <Route path="budgets" element={<BudgetsPage />} />
-          <Route path="goals" element={<GoalsPage />} />
-          <Route path="bills" element={<BillsPage />} />
+          <Route path="budgets" element={<PlanPage />} />
+          <Route path="goals" element={<Navigate to="/budgets" replace />} />
+          <Route path="bills" element={<UpcomingPage />} />
           <Route path="recurring" element={<RecurringPage />} />
-          <Route path="analysis" element={<AnalysisPage />} />
-          <Route path="reports" element={<ReportsPage />} />
-          <Route path="cashflow" element={<CashflowPage />} />
+          <Route path="analysis" element={<InsightsPage />} />
+          <Route path="reports" element={<NetWorthPage />} />
+          <Route path="cashflow" element={<Navigate to="/bills" replace />} />
           <Route path="calendar" element={<CalendarPage />} />
           <Route path="copilot" element={<CopilotPage />} />
           <Route path="alerts" element={<AlertsPage />} />
+          <Route path="more" element={<MorePage />} />
           <Route path="settings" element={<SettingsPage />} />
           <Route path="admin" element={<AdminRoute><AdminPage /></AdminRoute>} />
         </Route>

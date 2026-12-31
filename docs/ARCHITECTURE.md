@@ -182,13 +182,13 @@ React 18 + Vite. State: Zustand for theme and auth, React Query is **not** used.
 plain `axios` in `src/services/api.ts`, with each resource exposed as a `xxxApi` object.
 
 Routing via React Router 6. `DashboardLayout` wraps authenticated routes; `Sidebar` provides
-navigation (15 items, admin-gated).
+navigation (seven sections with tabs, from `components/layout/nav.ts`).
 
-18 pages. Shared primitives in `components/ui/`: `DataTable`, `EmptyState`, `LoadingSpinner`,
-`Modal`, `PageHeader`, `StatCard`.
+17 pages. Shared primitives in `components/ui/`: `EmptyState`, `LoadingSpinner`,
+`Modal`, `PageHeader`, `LoadFailed`.
 
-Charts use Recharts directly in each page — `ReportsPage` (net worth area chart) and
-`CashflowPage` (composed bar + area) are the two charting examples to copy from.
+Charts use Recharts — `NetWorthPage` (line) and `components/BalanceChart` (area) are the two
+examples to copy from.
 
 `toList()` is the guard for the envelope/array inconsistency described in
 [API.md](API.md#read-this-before-writing-a-client-the-list-endpoint-contract-is-inconsistent).

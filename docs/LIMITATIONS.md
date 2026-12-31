@@ -16,7 +16,7 @@ returns 401, which has the following effects:
 | Feature | Symptom |
 |---|---|
 | `POST /api/copilot/chat` | 500 |
-| `POST /api/copilot/chat/stream` | 500 |
+| `POST /api/copilot/chat/stream` | Answers with "Copilot can't answer right now" |
 | `POST /api/copilot/simulate` | Degrades gracefully, returns a message instead |
 | Automatic insight generation | Has produced **zero** insights, ever |
 | Financial memory / RAG | Embeddings fail with 401; retrieval silently returns nothing |
@@ -58,6 +58,8 @@ None known.
   statements the forecast only knows card spending that is recurring or already entered. With a
   payment planned, it counts that payment and not the card's spending, so it is too hopeful if a
   fixed payment is less than you spend.
+- **"Worth knowing" only sees monthly charges.** Weekly and yearly subscriptions aren't checked for price
+  rises, and two charges a month from one name (two plans from one store, say) can't be told apart.
 - **Where splits can be made.** On the transaction, scanned bill and recurring forms: not for imported or
   voice entries until they are saved, nor through the copilot. `/api/sync` cannot change a split, so
   changing the amount of a split transaction or recurring payment through it ends the split.

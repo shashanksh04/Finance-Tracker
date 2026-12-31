@@ -199,6 +199,7 @@ class ImportService:
             detected_mapping=detected if not options.column_mapping else None,
             columns=columns,
             rows=preview_rows,
+            positive_amounts=self._guess_positive_amounts(rows, mapping),
             warnings=warnings,
         )
 
@@ -375,14 +376,14 @@ class ImportService:
             if parsed_date:
                 result["date"] = parsed_date
             else:
-                errors.append(f"Row {row_num}: Could not parse date '{date_val}'")
+                errors.append(f"Row {row_num}: Could not read the date '{date_val}'")
 
         if amount_val:
             parsed_amount = self._parse_amount(amount_val)
             if parsed_amount is not None:
                 result["amount"] = parsed_amount
             else:
-                errors.append(f"Row {row_num}: Could not parse amount '{amount_val}'")
+                errors.append(f"Row {row_num}: Could not read the amount '{amount_val}'")
         else:
             errors.append(f"Row {row_num}: No amount value")
 
@@ -397,16 +398,15 @@ class ImportService:
                 result["type"] = "income"
             elif t in ("expense", "debit", "withdrawal", "outflow", "dr", "payment", "-"):
                 result["type"] = "expense"
-            elif result.get("amount") and result["amount"] < 0:
-                result["type"] = "expense"
-                result["amount"] = abs(result["amount"])
+        if "type" not in result:
+            positive = options.positive_amounts
+            if (result.get("amount") or 0) < 0:
+                result["type"] = "income" if positive == "expense" else "expense"
             else:
-                result["type"] = "expense"
-        elif result.get("amount") and result["amount"] < 0:
-            result["type"] = "expense"
+                result["type"] = positive or "expense"
+        # The type says which way the money went, so the amount never does.
+        if result.get("amount") is not None:
             result["amount"] = abs(result["amount"])
-        else:
-            result["type"] = "expense"
 
         if cat_val:
             result["category_name"] = cat_val.strip()
@@ -424,6 +424,14 @@ class ImportService:
             result["merchant"] = merch_val.strip()
 
         return result, errors
+
+    def _guess_positive_amounts(self, rows: list[dict], mapping: ColumnMapping) -> str:
+        """People spend more often than they are paid, so the sign most rows
+        carry is money out: banks write purchases with a minus, some cards don't."""
+        amounts = [self._parse_amount(value) or 0 for row in rows if (value := self._get_val(row, mapping.amount))]
+        minus = sum(1 for a in amounts if a < 0)
+        plus = sum(1 for a in amounts if a > 0)
+        return "income" if minus and minus >= plus else "expense"
 
     def _get_val(self, row: dict, key: str | None) -> str | None:
         if not key:

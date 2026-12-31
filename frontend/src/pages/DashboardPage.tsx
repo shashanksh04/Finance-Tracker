@@ -1,319 +1,194 @@
-import { useState, useEffect, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { useForm } from 'react-hook-form';
-import { zodResolver } from '@hookform/resolvers/zod';
-import { Wallet, TrendingUp, TrendingDown, ArrowLeftRight, PiggyBank, Target, ArrowUpRight, DollarSign, Bell, Plus } from 'lucide-react';
-import { analysisApi, transactionsApi, accountsApi, categoriesApi, toList } from '../services/api';
-import { DashboardSummary, Account, Category } from '../types';
-import { transactionSchema, TransactionForm } from '../utils/validation';
-import { StatCard } from '../components/ui/StatCard';
-import { Modal } from '../components/ui/Modal';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { ArrowLeftRight, CreditCard, Download, Plus, ScanLine, type LucideIcon } from 'lucide-react';
+import { CategoryIcon, TransactionIcon } from '../components/CategoryIcon';
+import { CoveredCard } from '../components/home/CoveredCard';
+import { ReviewCard } from '../components/home/ReviewCard';
+import { BudgetsCard, HomeCard, MonthsCard, SpendingCard } from '../components/home/SpendingCards';
+import { ImportModal } from '../components/import/ImportModal';
+import { PayAccountModal } from '../components/PayAccountModal';
+import { PayBillModal } from '../components/PayBillModal';
+import { PlanIcon } from '../components/PlanIcon';
+import { ScanBill } from '../components/ScanBill';
+import { TransactionDraft, TransactionModal } from '../components/TransactionModal';
+import { LoadFailed } from '../components/ui/LoadFailed';
 import { LoadingSpinner } from '../components/ui/LoadingSpinner';
+import { Modal } from '../components/ui/Modal';
 import { PageHeader } from '../components/ui/PageHeader';
-import { formatCurrency, formatDate, cn, savingsNote, todayISO } from '../utils/format';
-import { useThemeStore } from '../store/themeStore';
 import { useWebSocket } from '../hooks/useWebSocket';
-import { amountStyle } from '../utils/transactions';
-import toast from 'react-hot-toast';
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
+import { accountsApi, analysisApi, categoriesApi, toList } from '../services/api';
+import { useAuthStore } from '../store/authStore';
+import type { Account, Category, HomeData } from '../types';
+import { formatCurrency, formatDay, todayISO, formatDate } from '../utils/format';
+import { amountText, needsCategory } from '../utils/transactions';
+
+function greeting(name = ''): string {
+  const hour = new Date().getHours();
+  const first = name.trim().split(/\s+/)[0];
+  return `Good ${hour < 12 ? 'morning' : hour < 18 ? 'afternoon' : 'evening'}${first ? `, ${first}` : ''}`;
+}
+
+function QuickAction({ icon, color, label, onClick, disabled }: { icon: LucideIcon; color: string; label: string; onClick: () => void; disabled?: boolean }) {
+  return (
+    <button type="button" onClick={onClick} disabled={disabled}
+      className="flex flex-col sm:flex-row items-center gap-1.5 sm:gap-3 min-w-0 py-1 sm:px-4 sm:py-3 sm:rounded-[20px] sm:bg-white sm:dark:bg-surface-900 sm:shadow-soft sm:dark:shadow-soft-dark sm:hover:bg-surface-100 sm:dark:hover:bg-surface-800 text-[13px] sm:text-base font-semibold text-center sm:text-left transition-colors disabled:opacity-60">
+      <span className="rounded-full bg-white dark:bg-surface-900 shadow-soft dark:shadow-soft-dark sm:shadow-none sm:!bg-transparent"><CategoryIcon icon={icon} color={color} className="w-[54px] h-[54px] sm:w-[42px] sm:h-[42px]" /></span>
+      {label}
+    </button>
+  );
+}
 
 export function DashboardPage() {
-  const [data, setData] = useState<DashboardSummary | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [showModal, setShowModal] = useState(false);
+  const navigate = useNavigate();
+  const name = useAuthStore((s) => s.user?.full_name);
+  const [home, setHome] = useState<HomeData | null>(null);
+  const [failed, setFailed] = useState(false);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
-  const { register, handleSubmit: formSubmit, reset, setValue, watch: watchForm, formState: { errors } } = useForm<TransactionForm>({
-    resolver: zodResolver(transactionSchema),
-    defaultValues: { account_id: '', category_id: '', amount: 0, type: 'expense', description: '', merchant: '', date: todayISO() },
-  });
-  const txnType = watchForm('type');
-  const navigate = useNavigate();
-  const darkMode = useThemeStore((s) => s.darkMode);
+  const [draft, setDraft] = useState<TransactionDraft | null>(null);
+  const [paying, setPaying] = useState<Account | null>(null);
+  const [payingBill, setPayingBill] = useState<HomeData['review']['bills'][number] | null>(null);
+  const [choosingCard, setChoosingCard] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const request = useRef(0);
 
   const load = useCallback(async () => {
-    try { const { data } = await analysisApi.getDashboard(); setData(data); } finally { setLoading(false); }
-  }, []);
-
-  useEffect(() => { load(); }, [load]);
-
-  useEffect(() => {
-    accountsApi.getAll().then(({ data }) => setAccounts(toList(data))).catch(() => {});
-    categoriesApi.getAll().then(({ data }) => setCategories(toList(data))).catch(() => {});
-  }, []);
-
-  const onSubmit = async (data: TransactionForm) => {
+    const mine = ++request.current;
     try {
-      await transactionsApi.create(data);
-      toast.success('Transaction created');
-      setShowModal(false);
-      load();
-      loadAccountsAndCategories();
-    } catch (err: any) { toast.error(err?.response?.data?.detail || 'Failed to create transaction'); }
-  };
-
-  const loadAccountsAndCategories = useCallback(() => {
-    accountsApi.getAll().then(({ data }) => setAccounts(toList(data))).catch(() => {});
-    categoriesApi.getAll().then(({ data }) => setCategories(toList(data))).catch(() => {});
+      const [homeData, accountData, categoryData] = await Promise.all([analysisApi.getHome(), accountsApi.getAll(), categoriesApi.getAll()]);
+      if (mine !== request.current) return;
+      setHome(homeData.data);
+      setAccounts(toList(accountData.data));
+      setCategories(toList(categoryData.data));
+      setFailed(false);
+    } catch { if (mine === request.current) setFailed(true); }
   }, []);
 
-  useWebSocket({
-    dashboard_updated: () => { load(); loadAccountsAndCategories(); },
-    alerts_updated: () => load(),
-  });
+  useEffect(() => { load(); return () => { request.current += 1; }; }, [load]);
+  useWebSocket({ dashboard_updated: load });
 
-  if (loading) return <section className="page-container"><LoadingSpinner size="lg" /></section>;
-  if (!data) return <section className="page-container"><p className="text-surface-500 dark:text-surface-400">Unable to load dashboard</p></section>;
+  if (!home) return <section className="page-container">{failed ? <LoadFailed onRetry={load} /> : <LoadingSpinner size="lg" />}</section>;
 
-  const pieData = data.spending_by_category.map((c) => ({ name: c.category_name, value: c.amount }));
-  const COLORS = ['#0ea5e9', '#10b981', '#f59e0b', '#8b5cf6', '#ef4444', '#06b6d4', '#f97316', '#ec4899'];
+  const cards = accounts.filter((a) => a.type === 'credit' || a.type === 'loan');
+  const pay = (id: string) => setPaying(accounts.find((a) => a.id === id) || null);
+
+  const quickActions = (
+    <div className="grid grid-cols-4 sm:grid-cols-2 xl:grid-cols-4 gap-1.5 sm:gap-4">
+      <ScanBill accounts={accounts} categories={categories} onSaved={load}>
+        {(start, scanning) => <QuickAction icon={ScanLine} color="#7A5AF5" label={scanning ? 'Reading' : 'Scan a bill'} onClick={start} disabled={scanning} />}
+      </ScanBill>
+      <QuickAction icon={ArrowLeftRight} color="#2B8CDE" label="Move money" onClick={() => setDraft('transfer')} />
+      <QuickAction icon={CreditCard} color="#E5569A" label="Pay a card" onClick={() => (cards.length === 1 ? setPaying(cards[0]) : setChoosingCard(true))} />
+      <QuickAction icon={Download} color="#EFA22F" label="Import" onClick={() => setImporting(true)} />
+    </div>
+  );
 
   return (
-    <section className="page-container">
-      <PageHeader title="Dashboard" subtitle="Your financial overview at a glance"
-        action={<button onClick={() => setShowModal(true)} className="btn-primary"><Plus className="w-4 h-4" /> Add Transaction</button>} />
+    <section className="page-container space-y-4 lg:space-y-5">
+      <PageHeader title={greeting(name)} subtitle={formatDate(todayISO(), 'EEEE, MMMM d')}
+        action={accounts.length > 0 && <button type="button" onClick={() => setDraft('expense')} className="btn-primary hidden lg:inline-flex"><Plus aria-hidden="true" className="w-4 h-4" /> Add transaction</button>} />
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
-        <StatCard label="Total Balance" value={formatCurrency(data.total_balance)} icon={<DollarSign className="w-5 h-5" />} color="primary" />
-        <StatCard label="Monthly Income" value={formatCurrency(data.monthly_income)} icon={<TrendingUp className="w-5 h-5" />} color="emerald" />
-        <StatCard label="Monthly Expenses" value={formatCurrency(data.monthly_expenses)} icon={<TrendingDown className="w-5 h-5" />} color="rose" />
-        <StatCard label="Net Savings" value={formatCurrency(data.net_worth_change)} note={savingsNote(data.net_worth_change, data.monthly_income)} icon={<PiggyBank className="w-5 h-5" />} color="violet" />
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-8">
-        <div className="lg:col-span-2 card p-6">
-          <h2 className="text-sm font-semibold text-surface-900 dark:text-surface-100 mb-4">Income vs Expenses</h2>
-          <div className="h-72">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={[
-                { name: 'Income', amount: data.monthly_income },
-                { name: 'Expenses', amount: data.monthly_expenses },
-                { name: 'Net', amount: data.net_worth_change },
-              ]}>
-                <defs>
-                  <linearGradient id="incomeBar" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#10b981" stopOpacity={1} />
-                    <stop offset="100%" stopColor="#059669" stopOpacity={0.85} />
-                  </linearGradient>
-                  <linearGradient id="expenseBar" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#ef4444" stopOpacity={1} />
-                    <stop offset="100%" stopColor="#dc2626" stopOpacity={0.85} />
-                  </linearGradient>
-                  <linearGradient id="netBar" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#0ea5e9" stopOpacity={1} />
-                    <stop offset="100%" stopColor="#0284c7" stopOpacity={0.85} />
-                  </linearGradient>
-                  <filter id="barShadow">
-                    <feDropShadow dx="0" dy="2" stdDeviation="3" floodOpacity="0.15" />
-                  </filter>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke={darkMode ? '#1e293b' : '#e2e8f0'} />
-                <XAxis dataKey="name" tick={{ fontSize: 13, fill: darkMode ? '#94a3b8' : '#64748b' }} axisLine={{ stroke: darkMode ? '#334155' : '#e2e8f0' }} />
-                <YAxis tick={{ fontSize: 12, fill: darkMode ? '#94a3b8' : '#64748b' }} tickFormatter={(v) => formatCurrency(v)} axisLine={false} tickLine={false} />
-                <Tooltip
-                  cursor={{ fill: darkMode ? '#1e293b' : '#f1f5f9' }}
-                  contentStyle={{
-                    borderRadius: '12px',
-                    border: `1px solid ${darkMode ? '#334155' : '#e2e8f0'}`,
-                    background: darkMode ? '#0f172a' : 'white',
-                    boxShadow: '0 4px 12px rgba(0,0,0,0.08)',
-                    color: darkMode ? '#f1f5f9' : '#0f172a',
-                  }}
-                  formatter={(v: number, name: string) => {
-                    const colors: Record<string, string> = { Income: '#10b981', Expenses: '#ef4444', Net: '#0ea5e9' };
-                    return [<span style={{ color: colors[name] || '#64748b', fontWeight: 600 }}>{formatCurrency(v)}</span>, undefined];
-                  }}
-                  labelStyle={{ fontWeight: 600, fontSize: 13, color: darkMode ? '#f1f5f9' : '#0f172a', marginBottom: 4 }}
-                />
-                <Bar dataKey="amount" radius={[8, 8, 0, 0]} maxBarSize={80} animationBegin={100} animationDuration={800} filter="url(#barShadow)">
-                  <Cell fill="url(#incomeBar)" />
-                  <Cell fill="url(#expenseBar)" />
-                  <Cell fill="url(#netBar)" />
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-
-        <div className="card p-6">
-          <h2 className="text-sm font-semibold text-surface-900 dark:text-surface-100 mb-4">Spending by Category</h2>
-          <div className="h-60">
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie data={pieData} cx="50%" cy="50%" innerRadius={50} outerRadius={80} paddingAngle={3} dataKey="value">
-                  {pieData.map((_, index) => (<Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />))}
-                </Pie>
-                <Tooltip contentStyle={{ borderRadius: '12px', border: '1px solid #e2e8f0' }} formatter={(v: number) => formatCurrency(v)} />
-              </PieChart>
-            </ResponsiveContainer>
-          </div>
-          <div className="mt-3 space-y-1.5">
-            {data.spending_by_category.slice(0, 5).map((c, i) => (
-              <div key={c.category_name} className="flex items-center justify-between text-xs">
-                <div className="flex items-center gap-2">
-                  <div className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: COLORS[i % COLORS.length] }} />
-                  <span className="text-surface-600 dark:text-surface-400">{c.category_name}</span>
-                </div>
-                <span className="font-medium text-surface-900 dark:text-surface-100">{formatCurrency(c.amount)}</span>
-              </div>
+      {accounts.length === 0 ? (
+        <div className="card p-6 sm:p-8">
+          <h2 className="text-2xl font-extrabold tracking-tight">Let's set up your money</h2>
+          <p className="mt-1.5 max-w-xl text-[15px] text-surface-500 dark:text-surface-400">Three steps, and Home can tell you whether your bills are covered.</p>
+          <ol className="mt-5 space-y-4">
+            {[
+              ['Add your accounts', 'Checking, savings and cards, with what is in them today.'],
+              ['Bring in your transactions', "Import a file from your bank, or add them as you go."],
+              ['Add bills and paychecks', 'So you can see your lowest balance before it happens.'],
+            ].map(([title, note], i) => (
+              <li key={title} className="flex gap-3.5">
+                <span className="w-9 h-9 flex-shrink-0 rounded-full bg-primary-50 dark:bg-primary-900 text-primary-700 dark:text-primary-300 font-bold flex items-center justify-center">{i + 1}</span>
+                <span><b className="block">{title}</b><span className="text-[15px] text-surface-500 dark:text-surface-400">{note}</span></span>
+              </li>
             ))}
-          </div>
+          </ol>
+          <Link to="/accounts?new=1" className="btn-primary mt-6"><Plus aria-hidden="true" className="w-4 h-4" /> Add your first account</Link>
         </div>
-      </div>
+      ) : (
+        <>
+          <div className="grid gap-4 lg:gap-5 xl:grid-cols-[minmax(0,1.85fr)_minmax(0,1fr)]">
+            {home.covered ? <CoveredCard covered={home.covered} currency={home.currency} /> : (
+              <section className="card p-5 sm:p-6">
+                <h2 className="card-title">Are you covered?</h2>
+                <p className="mt-1 mb-4 text-[15px] text-surface-500 dark:text-surface-400">Add a checking, savings or cash account to see if your money lasts through the bills ahead.</p>
+                <Link to="/accounts?new=1" className="btn-soft">Add an account</Link>
+              </section>
+            )}
+            {/* On smaller screens the shortcuts come before the list. */}
+            <div className="xl:order-last xl:col-span-2">{quickActions}</div>
+            <ReviewCard home={home} onPayCard={pay} onPayBill={setPayingBill} />
+          </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="card p-6">
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-sm font-semibold text-surface-900 dark:text-surface-100">Recent Transactions</h2>
-            <button onClick={() => navigate('/transactions')} className="text-xs text-primary-600 dark:text-primary-400 font-medium hover:text-primary-700 dark:hover:text-primary-300">View all</button>
-          </div>
-          <div className="space-y-3">
-            {data.recent_transactions.slice(0, 5).map((txn) => (
-              <div key={txn.id} className="flex items-center justify-between py-2 border-b border-surface-100 dark:border-surface-700 last:border-0">
-                <div className="flex items-center gap-3">
-                  <div className={cn('w-8 h-8 rounded-lg flex items-center justify-center', txn.type === 'income' ? 'bg-emerald-50 dark:bg-emerald-900/30' : txn.type === 'transfer' ? 'bg-surface-100 dark:bg-surface-800' : 'bg-red-50 dark:bg-red-900/30')}>
-                    {txn.type === 'income' ? <TrendingUp className="w-4 h-4 text-emerald-600 dark:text-emerald-400" /> : txn.type === 'transfer' ? <ArrowLeftRight className="w-4 h-4 text-surface-500 dark:text-surface-400" /> : <TrendingDown className="w-4 h-4 text-red-600 dark:text-red-400" />}
-                  </div>
-                  <div>
-                    <p className="text-sm font-medium text-surface-900 dark:text-surface-100">{txn.description || 'Transaction'}</p>
-                    <p className="text-xs text-surface-500 dark:text-surface-400">{formatDate(txn.date)}</p>
-                  </div>
-                </div>
-                <span className={cn('text-sm font-semibold', amountStyle(txn).className)}>
-                  {amountStyle(txn).sign}{formatCurrency(txn.amount)}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="card p-6">
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-sm font-semibold text-surface-900 dark:text-surface-100">Upcoming Bills</h2>
-            <button onClick={() => navigate('/bills')} className="text-xs text-primary-600 dark:text-primary-400 font-medium hover:text-primary-700 dark:hover:text-primary-300">View all</button>
-          </div>
-          {data.upcoming_bills.length > 0 ? (
-            <div className="space-y-3">
-              {data.upcoming_bills.map((bill) => (
-                <div key={bill.id} className="flex items-center justify-between py-2 border-b border-surface-100 dark:border-surface-700 last:border-0">
-                  <div>
-                    <p className="text-sm font-medium text-surface-900 dark:text-surface-100">{bill.name}</p>
-                    <p className="text-xs text-surface-500 dark:text-surface-400">Due {formatDate(bill.due_date)}</p>
-                  </div>
-                  <span className="text-sm font-semibold text-red-600 dark:text-red-400">{formatCurrency(bill.amount)}</span>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <p className="text-sm text-surface-500 dark:text-surface-400 text-center py-8">No upcoming bills</p>
+          {home.other_currencies.length > 0 && (
+            <p className="text-sm text-surface-500 dark:text-surface-400">Totals on this page are for your {home.currency} accounts. Money in {home.other_currencies.join(' and ')} isn't added in.</p>
           )}
-        </div>
 
-        <div className="card p-6">
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-sm font-semibold text-surface-900 dark:text-surface-100">Goal Progress</h2>
-            <button onClick={() => navigate('/goals')} className="text-xs text-primary-600 dark:text-primary-400 font-medium hover:text-primary-700 dark:hover:text-primary-300">View all</button>
+          <div className="grid gap-4 lg:gap-5 md:grid-cols-2 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,.85fr)]">
+            <SpendingCard home={home} />
+            <MonthsCard home={home} />
+            <BudgetsCard home={home} className="max-md:order-first md:col-span-2 xl:col-span-1" />
           </div>
-          {data.goal_progress.length > 0 ? (
-            <div className="space-y-4">
-              {data.goal_progress.map((goal) => (
-                <div key={goal.id}>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <span className="text-sm font-medium text-surface-900 dark:text-surface-100">{goal.name}</span>
-                    <span className="text-xs font-medium text-surface-500 dark:text-surface-400">{goal.progress}%</span>
-                  </div>
-                  <div className="progress-bar">
-                    <div className="progress-fill bg-primary-500" style={{ width: `${Math.min(goal.progress, 100)}%` }} />
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <p className="text-sm text-surface-500 dark:text-surface-400 text-center py-8">No goals set yet</p>
-          )}
-        </div>
-      </div>
 
-      {data.alerts.length > 0 && (
-        <div className="mt-6 card p-6">
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-sm font-semibold text-surface-900 dark:text-surface-100">Recent Alerts</h2>
-            <button onClick={() => navigate('/alerts')} className="text-xs text-primary-600 dark:text-primary-400 font-medium hover:text-primary-700 dark:hover:text-primary-300">View all</button>
+          <div className="grid gap-4 lg:gap-5 md:grid-cols-2">
+            <HomeCard title="Coming up" to="/bills" linkText="See all">
+              {home.upcoming.length === 0 ? <p className="py-3 text-[15px] text-surface-500 dark:text-surface-400">Nothing planned for the next 30 days.</p> : (
+                <ul className="divide-y divide-surface-200 dark:divide-surface-700">
+                  {home.upcoming.map((e, i) => {
+                    return <Row key={i} icon={<PlanIcon kind={e.kind} name={e.name} />} title={e.name} note={formatDay(e.date)}
+                      amount={`${e.amount > 0 ? '+' : '−'}${formatCurrency(Math.abs(e.amount), home.currency)}`} className={e.amount > 0 ? 'text-emerald-600 dark:text-emerald-400' : ''} />;
+                  })}
+                </ul>
+              )}
+            </HomeCard>
+            <HomeCard title="Recent transactions" to="/transactions" linkText="See all">
+              {home.recent.length === 0 ? <p className="py-3 text-[15px] text-surface-500 dark:text-surface-400">No transactions yet. Add one, or import a file from your bank.</p> : (
+                <ul className="divide-y divide-surface-200 dark:divide-surface-700">
+                  {home.recent.map((t) => {
+                    const amount = amountText(t);
+                    const kind = t.type === 'transfer' ? 'Transfer' : needsCategory(t) ? 'Needs a category' : t.splits?.length ? 'Split' : t.category_name;
+                    return <Row key={t.id} icon={<TransactionIcon txn={t} />} title={t.description || t.merchant || 'No description'} note={`${kind} · ${formatDay(t.date)}`}
+                      amount={amount.text} className={amount.className} onClick={() => setDraft(t)} />;
+                  })}
+                </ul>
+              )}
+            </HomeCard>
           </div>
-          <div className="space-y-2">
-            {data.alerts.slice(0, 3).map((alert) => (
-              <div key={alert.id} className="flex items-center gap-3 p-3 bg-surface-50 dark:bg-surface-950 rounded-xl">
-                <Bell className={cn('w-4 h-4', alert.severity === 'critical' ? 'text-red-500 dark:text-red-400' : alert.severity === 'warning' ? 'text-amber-500 dark:text-amber-400' : 'text-primary-500 dark:text-primary-400')} />
-                <div className="flex-1">
-                  <p className="text-sm font-medium text-surface-900 dark:text-surface-100">{alert.title}</p>
-                  <p className="text-xs text-surface-500 dark:text-surface-400">{alert.message}</p>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
+        </>
       )}
 
-      <Modal isOpen={showModal} onClose={() => setShowModal(false)} title="New Transaction">
-        <form onSubmit={formSubmit(onSubmit)} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="input-label">Type</label>
-              <div className="flex rounded-xl border border-surface-300 dark:border-surface-600 overflow-hidden">
-                <button type="button" onClick={() => { setValue('type', 'income'); setValue('category_id', ''); }}
-                  className={`flex-1 py-2 text-sm font-medium transition-colors ${txnType === 'income' ? 'bg-emerald-500 text-white' : 'bg-transparent text-surface-600 dark:text-surface-400'}`}>Income</button>
-                <button type="button" onClick={() => { setValue('type', 'expense'); setValue('category_id', ''); }}
-                  className={`flex-1 py-2 text-sm font-medium transition-colors ${txnType === 'expense' ? 'bg-red-500 text-white' : 'bg-transparent text-surface-600 dark:text-surface-400'}`}>Expense</button>
-              </div>
-            </div>
-            <div>
-              <label className="input-label">Amount</label>
-              <input type="number" step="0.01" {...register('amount')}
-                className="input-field" />
-              {errors.amount && <p className="text-xs text-red-500 mt-1">{errors.amount.message}</p>}
-            </div>
+      <TransactionModal draft={draft} accounts={accounts} categories={categories} onClose={() => setDraft(null)} onSaved={load} />
+      <PayAccountModal account={paying} onClose={() => setPaying(null)} onPaid={() => { setPaying(null); load(); }} />
+      <PayBillModal bill={payingBill} accounts={accounts} onClose={() => setPayingBill(null)} onPaid={() => { setPayingBill(null); load(); }} />
+      <Modal isOpen={choosingCard} onClose={() => setChoosingCard(false)} title="Pay a card">
+        {cards.length === 0 ? (
+          <div className="space-y-4">
+            <p className="text-[15px] text-surface-600 dark:text-surface-400">You have no cards or loans here yet. Add one as an account, with what you owe as a negative balance.</p>
+            <button type="button" onClick={() => navigate('/accounts?new=1')} className="btn-primary">Add a card</button>
           </div>
-          <div>
-            <label className="input-label">Account</label>
-            <select {...register('account_id')} className="select-field">
-              <option value="">Select account</option>
-              {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-            </select>
-            {errors.account_id && <p className="text-xs text-red-500 mt-1">{errors.account_id.message}</p>}
-          </div>
-          <div>
-            <label className="input-label">Category</label>
-            <select {...register('category_id')} className="select-field">
-              <option value="">No category</option>
-              {categories.filter((c) => c.type === txnType).map((c) => (
-                <option key={c.id} value={c.id}>{c.icon || ''} {c.name}</option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="input-label">Description</label>
-            <input type="text" {...register('description')}
-              className="input-field" placeholder="Groceries, Salary, etc." />
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="input-label">Merchant</label>
-              <input type="text" {...register('merchant')}
-                className="input-field" placeholder="Store name" />
-            </div>
-            <div>
-              <label className="input-label">Date</label>
-              <input type="date" {...register('date')}
-                className="input-field" />
-              {errors.date && <p className="text-xs text-red-500 mt-1">{errors.date.message}</p>}
-            </div>
-          </div>
-          <div className="flex justify-end gap-3 pt-2">
-            <button type="button" onClick={() => setShowModal(false)} className="btn-secondary">Cancel</button>
-            <button type="submit" className="btn-primary">Create</button>
-          </div>
-        </form>
+        ) : (
+          <ul className="divide-y divide-surface-200 dark:divide-surface-700">
+            {cards.map((c) => <Row key={c.id} icon={<CategoryIcon icon={CreditCard} color="#E5569A" />} title={c.name} note={c.balance < 0 ? 'You owe' : 'Nothing owed'}
+              amount={formatCurrency(Math.abs(c.balance), c.currency)} onClick={() => { setChoosingCard(false); setPaying(c); }} />)}
+          </ul>
+        )}
       </Modal>
+      {importing && <ImportModal onClose={() => { setImporting(false); load(); }} />}
     </section>
   );
+}
+
+function Row({ icon, title, note, amount, className = '', onClick }: { icon: React.ReactNode; title: string; note: string; amount: string; className?: string; onClick?: () => void }) {
+  const content = (
+    <>
+      {icon}
+      <span className="flex-1 min-w-0">
+        <span className="block truncate font-semibold">{title}</span>
+        <span className="block truncate text-sm text-surface-500 dark:text-surface-400">{note}</span>
+      </span>
+      <span className={`font-semibold tabular-nums whitespace-nowrap ${className}`}>{amount}</span>
+    </>
+  );
+  return <li>{onClick ? <button type="button" onClick={onClick} className="w-full flex items-center gap-3 py-2.5 text-left rounded-xl hover:bg-surface-50 dark:hover:bg-surface-800">{content}</button> : <span className="flex items-center gap-3 py-2.5">{content}</span>}</li>;
 }

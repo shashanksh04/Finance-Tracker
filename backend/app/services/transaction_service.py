@@ -8,11 +8,11 @@ from app.models.account import Account
 from app.models.category import Category
 from app.services.ledger import balance_effects
 from app.services.ownership import require_owned_category
-from app.services.splits import in_category, load_shares, owned_shares, replace_shares
+from app.services.splits import in_category, needs_category, load_shares, owned_shares, replace_shares
 from app.schemas.transaction import TransactionCreate, TransactionUpdate, TransactionFilterParams
 from fastapi import HTTPException, status
 import math
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 logger = logging.getLogger(__name__)
 
@@ -148,12 +148,14 @@ class TransactionService:
             query = query.where(or_(Transaction.account_id == filters.account_id, Transaction.to_account_id == filters.account_id))
         if filters.category_id:
             query = query.where(in_category(filters.category_id))
+        if filters.uncategorized:
+            query = query.where(needs_category())
         if filters.type:
             query = query.where(Transaction.type == filters.type)
         if filters.start_date:
             query = query.where(Transaction.date >= filters.start_date)
         if filters.end_date:
-            query = query.where(Transaction.date <= filters.end_date)
+            query = query.where(Transaction.date < filters.end_date + timedelta(days=1))
         if filters.min_amount is not None:
             query = query.where(Transaction.amount >= filters.min_amount)
         if filters.max_amount is not None:
@@ -165,7 +167,12 @@ class TransactionService:
             esc = _escape_like(filters.search)
             pattern = f"%{esc}%"
             query = query.where(
-                Transaction.description.ilike(pattern, escape="\\") | Transaction.merchant.ilike(pattern, escape="\\") | Transaction.notes.ilike(pattern, escape="\\")
+                or_(
+                    *(column.ilike(pattern, escape="\\") for column in (Transaction.description, Transaction.merchant, Transaction.notes)),
+                    in_category(select(Category.id).where(Category.user_id == user_id, Category.name.ilike(pattern, escape="\\"))),
+                    *(column.in_(select(Account.id).where(Account.user_id == user_id, Account.name.ilike(pattern, escape="\\")))
+                      for column in (Transaction.account_id, Transaction.to_account_id)),
+                )
             )
         count_query = select(func.count()).select_from(query.subquery())
         total = (await self.db.execute(count_query)).scalar() or 0
@@ -173,7 +180,8 @@ class TransactionService:
         sort_by = filters.sort_by if filters.sort_by in VALID_SORT_COLUMNS else "date"
         sort_col = getattr(Transaction, sort_by, Transaction.date)
         order_fn = desc if filters.sort_order == "desc" else asc
-        query = query.order_by(order_fn(sort_col))
+        # Days hold many transactions, so break ties the same way on every page.
+        query = query.order_by(order_fn(sort_col), order_fn(Transaction.created_at), Transaction.id)
         offset = (filters.page - 1) * filters.page_size
         query = query.offset(offset).limit(filters.page_size)
         result = await self.db.execute(query)
@@ -198,6 +206,7 @@ class TransactionService:
             "id": txn.id,
             "account_id": txn.account_id,
             "account_name": getattr(txn, 'account', None) and getattr(txn.account, 'name', '') or '',
+            "currency": getattr(getattr(txn, 'account', None), 'currency', None),
             "to_account_id": txn.to_account_id,
             "to_account_name": getattr(getattr(txn, 'to_account', None), 'name', None),
             "user_id": txn.user_id,
@@ -315,6 +324,7 @@ class TransactionService:
         if shares is None:
             shares = (await load_shares(self.db, [txn.id])).get(txn.id, []) if txn.is_split else []
         account_name = ""
+        currency = None
         to_account_name = None
         category_name = None
         category_icon = None
@@ -326,6 +336,7 @@ class TransactionService:
             acct = self.db.identity_map.get((Account, txn.account_id)) or await self.db.get(Account, txn.account_id)
             if acct is not None:
                 account_name = acct.name or ""
+                currency = acct.currency
         if txn.to_account_id:
             to_acct = self.db.identity_map.get((Account, txn.to_account_id)) or await self.db.get(Account, txn.to_account_id)
             if to_acct is not None:
@@ -340,6 +351,7 @@ class TransactionService:
             "id": txn.id,
             "account_id": txn.account_id,
             "account_name": account_name,
+            "currency": currency,
             "to_account_id": txn.to_account_id,
             "to_account_name": to_account_name,
             "user_id": txn.user_id,

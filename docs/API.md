@@ -108,6 +108,7 @@ documented in [ARCHITECTURE.md](ARCHITECTURE.md#cashflow-projection).
 | `POST` | `/api/alerts/generate` | — | — | — |
 | `GET` | `/api/alerts/preferences` |  | — | — |
 | `PUT` | `/api/alerts/preferences/{alert_type}` | AlertPreferenceResponse | — | — |
+| `POST` | `/api/alerts/read-all` | — | — | — |
 | `POST` | `/api/alerts/{alert_id}/dismiss` | — | — | — |
 | `POST` | `/api/alerts/{alert_id}/read` | — | — | — |
 | `GET` | `/api/analysis/calendar` | — | year, month | — |
@@ -138,6 +139,7 @@ documented in [ARCHITECTURE.md](ARCHITECTURE.md#cashflow-projection).
 | `GET` | `/api/categories/` | — | type, page, page_size | envelope |
 | `POST` | `/api/categories/` | CategoryResponse | — | envelope |
 | `POST` | `/api/categories/seed` | — | — | — |
+| `GET` | `/api/categories/month-totals` | CategoryMonthTotals | — | — |
 | `GET` | `/api/categories/{category_id}` | CategoryResponse | — | — |
 | `PUT` | `/api/categories/{category_id}` | CategoryResponse | — | — |
 | `DELETE` | `/api/categories/{category_id}` | — | — | — |

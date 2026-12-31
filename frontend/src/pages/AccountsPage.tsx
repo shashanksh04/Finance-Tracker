@@ -1,200 +1,148 @@
-import { useState, useEffect, useCallback } from 'react';
-import { Plus, Wallet, CreditCard, PiggyBank, TrendingUp, Building2, Trash2, Edit3, MoreHorizontal } from 'lucide-react';
-import { useForm } from 'react-hook-form';
-import { zodResolver } from '@hookform/resolvers/zod';
-import { accountsApi, toList } from '../services/api';
-import { Account } from '../types';
-import { accountSchema, AccountForm } from '../utils/validation';
-import { PageHeader } from '../components/ui/PageHeader';
-import { Modal } from '../components/ui/Modal';
-import { LoadingSpinner } from '../components/ui/LoadingSpinner';
+import { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { Banknote, CreditCard, HandCoins, Landmark, Plus, TrendingDown, TrendingUp, Wallet, type LucideIcon } from 'lucide-react';
+import { AccountModal } from '../components/AccountModal';
+import { CardPanel, StatementModal } from '../components/CardStatement';
+import { CategoryIcon } from '../components/CategoryIcon';
 import { PayAccountModal } from '../components/PayAccountModal';
-import { CardStatement, StatementModal } from '../components/CardStatement';
-import { EmptyState } from '../components/ui/EmptyState';
-import { CURRENCIES, formatCurrency, getDefaultCurrency, getAccountTypeColor, cn } from '../utils/format';
-import toast from 'react-hot-toast';
+import { TransactionModal } from '../components/TransactionModal';
+import { LoadFailed } from '../components/ui/LoadFailed';
+import { LoadingSpinner } from '../components/ui/LoadingSpinner';
+import { PageHeader } from '../components/ui/PageHeader';
+import { useWebSocket } from '../hooks/useWebSocket';
+import { accountsApi, analysisApi, categoriesApi, toList } from '../services/api';
+import type { Account, Category, UpcomingData } from '../types';
+import { cn, formatCurrency, formatDate, mainCurrency } from '../utils/format';
 
-const CARD_DEFAULTS = { credit_limit: null, statement_day: null, due_days: 21, min_payment_percent: 5 };
-const accountIcons: Record<string, any> = { checking: Wallet, savings: PiggyBank, credit: CreditCard, investment: TrendingUp, cash: Building2 };
+const LOOKS: Record<Account['type'], [string, LucideIcon, string]> = {
+  checking: ['Checking', Landmark, '#2B8CDE'], savings: ['Savings', Wallet, '#17B47E'], cash: ['Cash', Banknote, '#17B47E'],
+  credit: ['Credit card', CreditCard, '#E5569A'], loan: ['Loan', HandCoins, '#E5569A'], investment: ['Investment', TrendingUp, '#7A5AF5'], other: ['Other', Wallet, '#78847F'],
+};
+const GROUPS: [string, Account['type'][]][] = [['Cash and bank', ['checking', 'savings', 'cash']], ['Cards', ['credit']], ['Loans', ['loan']], ['Investments and other', ['investment', 'other']]];
+const sum = (amounts: number[]) => Math.round(amounts.reduce((total, n) => total + n, 0) * 100) / 100;
 
+/** What there is and what is owed, one currency at a time. */
 export function AccountsPage() {
-  const [accounts, setAccounts] = useState<Account[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [showModal, setShowModal] = useState(false);
-  const [editing, setEditing] = useState<Account | null>(null);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [accounts, setAccounts] = useState<Account[] | null>(null);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [ahead, setAhead] = useState<UpcomingData | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [editing, setEditing] = useState<Account | 'new' | null>(null);
   const [paying, setPaying] = useState<Account | null>(null);
-  const [editingStatement, setEditingStatement] = useState<Account | null>(null);
-  const [page, setPage] = useState(1);
-  const [totalPages, setTotalPages] = useState(1);
-  const { register, handleSubmit: formSubmit, reset, watch, formState: { errors } } = useForm<AccountForm>({
-    resolver: zodResolver(accountSchema),
-    defaultValues: { name: '', type: 'checking', balance: 0, currency: getDefaultCurrency(), icon: '', color: '' },
-  });
+  const [statement, setStatement] = useState<Account | null>(null);
+  const [movingFrom, setMovingFrom] = useState<Account | null>(null);
 
   const load = useCallback(async () => {
-    setLoading(true);
+    // Only adds notes to the accounts, so the page works without it.
+    analysisApi.getUpcoming().then(({ data }) => setAhead(data)).catch(() => {});
+    categoriesApi.getAll().then(({ data }) => setCategories(toList(data))).catch(() => {});
     try {
-      const { data } = await accountsApi.getAll(false, page, 12);
+      const { data } = await accountsApi.getAll();
       setAccounts(toList(data));
-      setTotalPages(data?.total_pages ?? 1);
-    } catch (err: any) { toast.error(err?.response?.data?.detail || 'Failed to load accounts'); } finally { setLoading(false); }
-  }, [page]);
-
+      setFailed(false);
+    } catch { setFailed(true); }
+  }, []);
   useEffect(() => { load(); }, [load]);
+  useWebSocket({ dashboard_updated: load });
 
-  const openCreate = () => { setEditing(null); reset({ name: '', type: 'checking', balance: 0, currency: getDefaultCurrency(), icon: '', color: '', ...CARD_DEFAULTS }); setShowModal(true); };
-  const openEdit = (a: Account) => { setEditing(a); reset({ name: a.name, type: a.type, balance: a.balance, currency: a.currency, icon: a.icon || '', color: a.color || '', credit_limit: a.credit_limit, statement_day: a.statement_day, due_days: a.due_days, min_payment_percent: a.min_payment_percent }); setShowModal(true); };
+  useEffect(() => {
+    if (!searchParams.has('new')) return;
+    setEditing('new');
+    setSearchParams((p) => { p.delete('new'); return p; }, { replace: true });
+  }, [searchParams]);
 
-  const onSubmit = async (data: AccountForm) => {
-    try {
-      if (editing) {
-        const { balance, ...fields } = data;
-        // Send the balance only when it was edited, along with the value it
-        // replaces, so saving other fields cannot undo a newer transaction.
-        const balanceChange = balance !== editing.balance ? { balance, expected_balance: editing.balance } : {};
-        await accountsApi.update(editing.id, { ...fields, ...balanceChange });
-        toast.success('Account updated');
-      }
-      else { await accountsApi.create(data); toast.success('Account created'); }
-      setShowModal(false); load();
-    } catch (err: any) {
-      toast.error(err?.response?.data?.detail || 'Failed to save account');
-      if (err?.response?.status === 409) { setShowModal(false); load(); }
-    }
+  const all = accounts || [];
+  const currency = mainCurrency(all);
+  const main = all.filter((a) => a.currency === currency);
+  const others = all.filter((a) => a.currency !== currency);
+  const isDebt = (a: Account) => (a.type === 'credit' || a.type === 'loan') && a.balance < 0;
+  const have = sum(main.filter((a) => !isDebt(a)).map((a) => a.balance));
+  const owe = sum(main.filter(isDebt).map((a) => -a.balance));
+  const net = sum([have, -owe]);
+
+  const noteFor = (a: Account) => {
+    const only = ahead?.account_names.length === 1 && ahead.currency === a.currency && ahead.account_names[0] === a.name && a.type === 'checking';
+    if (only && ahead?.lowest && ahead.items.length) return `Lowest by ${formatDate(ahead.until, 'MMM d')}: ${formatCurrency(ahead.lowest.balance, a.currency)}`;
+    return LOOKS[a.type][0];
   };
+  const canMove = (a: Account) => all.filter((b) => b.currency === a.currency).length > 1;
+  const plannedFor = (a: Account) => ahead?.items.find((i) => i.kind === 'transfer' && i.to_account_id === a.id && (!a.statement || i.date <= a.statement.due_date));
 
-  const handleDelete = async (id: string) => {
-    if (!confirm('Delete this account? Its transactions will be removed, except transfers to or from accounts you keep.')) return;
-    try { await accountsApi.delete(id); toast.success('Account deleted'); load(); } catch (err: any) { toast.error(err?.response?.data?.detail || 'Failed to delete account'); }
+  const tile = (a: Account) => {
+    const [, icon, color] = LOOKS[a.type];
+    const debt = a.type === 'credit' || a.type === 'loan';
+    return (
+      <article key={a.id} aria-label={a.name} className="card p-5 sm:p-6 min-w-0">
+        <div className="flex items-center gap-3">
+          <CategoryIcon icon={icon} color={color} />
+          <div className="min-w-0"><h3 className="font-bold break-words">{a.name}</h3><p className="text-sm text-surface-500 dark:text-surface-400">{debt && a.balance < 0 ? `${LOOKS[a.type][0]}, you owe` : noteFor(a)}</p></div>
+        </div>
+        <p className={cn('mt-3 text-[clamp(1.6rem,7vw,2.1rem)] leading-tight font-extrabold tracking-tighter tabular-nums break-words', !debt && a.balance < 0 && 'text-red-600 dark:text-red-400')}>{formatCurrency(debt && a.balance < 0 ? -a.balance : a.balance, a.currency)}</p>
+        <div className="flex flex-wrap gap-2 mt-4">
+          {debt ? a.balance < 0 && <button type="button" onClick={() => setPaying(a)} className="btn-primary">Pay</button>
+            : canMove(a) && <button type="button" onClick={() => setMovingFrom(a)} className="btn-soft">Move money</button>}
+          <button type="button" onClick={() => setEditing(a)} aria-label={`Edit ${a.name}`} className="btn-soft">Edit</button>
+        </div>
+      </article>
+    );
   };
-
-  const colors = ['#0ea5e9', '#10b981', '#f59e0b', '#8b5cf6', '#ef4444', '#06b6d4'];
-
-  if (loading) return <section className="page-container"><LoadingSpinner size="lg" /></section>;
 
   return (
     <section className="page-container">
-      <PageHeader title="Accounts" subtitle="Manage your financial accounts"
-        action={<button onClick={openCreate} className="btn-primary"><Plus className="w-4 h-4" /> Add Account</button>} />
+      <PageHeader title="Accounts" subtitle={all.length ? `${all.length} ${all.length === 1 ? 'account' : 'accounts'}` : 'Your bank accounts, cards and loans'}
+        action={all.length > 0 && <button type="button" onClick={() => setEditing('new')} className="btn-primary"><Plus aria-hidden="true" className="w-4 h-4" /> Add account</button>} />
 
-      {accounts.length === 0 ? (
-        <EmptyState title="No accounts yet" description="Add your first account to start tracking your finances" action={{ label: 'Add Account', onClick: openCreate }} />
+      {!accounts ? (failed ? <LoadFailed onRetry={load} /> : <LoadingSpinner />) : all.length === 0 ? (
+        <div className="card px-6 py-14 text-center">
+          <h2 className="card-title">Add your first account</h2>
+          <p className="mt-1 mb-5 text-[15px] text-surface-500 dark:text-surface-400">Start with your checking account and what's in it today. Then add savings and cards.</p>
+          <button type="button" onClick={() => setEditing('new')} className="btn-primary"><Plus aria-hidden="true" className="w-4 h-4" /> Add account</button>
+        </div>
       ) : (
-        <>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {accounts.map((account, idx) => {
-              const Icon = accountIcons[account.type] || Wallet;
-              return (
-                <div key={account.id} className="card-hover p-5 animate-fade-in" style={{ animationDelay: `${idx * 50}ms` }}>
-                  <div className="flex items-start justify-between mb-4">
-                    <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-xl flex items-center justify-center" style={{ backgroundColor: `${account.color || colors[idx % colors.length]}15`, color: account.color || colors[idx % colors.length] }}>
-                        <Icon className="w-5 h-5" />
-                      </div>
-                      <div>
-                        <h3 className="font-semibold text-surface-900 dark:text-surface-100">{account.name}</h3>
-                        <span className="text-xs text-surface-500 dark:text-surface-400 capitalize">{account.type}</span>
-                      </div>
-                    </div>
-                    <div className="relative group">
-                      <button className="p-1 hover:bg-surface-100 dark:hover:bg-surface-800 rounded-lg opacity-0 group-hover:opacity-100 transition-opacity">
-                        <MoreHorizontal className="w-4 h-4 text-surface-400 dark:text-surface-500" />
-                      </button>
-                    </div>
-                  </div>
-                  <p className="text-2xl font-bold text-surface-900 dark:text-surface-100 mb-4">{formatCurrency(account.balance, account.currency)}</p>
-                  {account.type === 'credit' && <CardStatement account={account} onEditCard={() => openEdit(account)} onEditStatement={() => setEditingStatement(account)} />}
-                  <div className="flex items-center justify-between pt-3 border-t border-surface-100 dark:border-surface-700">
-                    <div className="flex gap-2">
-                      {['credit', 'loan'].includes(account.type) && <button onClick={() => setPaying(account)} className="text-xs text-primary-600 dark:text-primary-400 hover:text-primary-700 dark:hover:text-primary-300 font-medium">{account.type === 'credit' ? 'Pay card' : 'Pay loan'}</button>}
-                      <button onClick={() => openEdit(account)} className="text-xs text-primary-600 dark:text-primary-400 hover:text-primary-700 dark:hover:text-primary-300 font-medium">Edit</button>
-                      <button onClick={() => handleDelete(account.id)} className="text-xs text-red-500 dark:text-red-400 hover:text-red-600 dark:text-red-400 font-medium">Delete</button>
-                    </div>
-                    <span className="text-xs text-surface-400 dark:text-surface-500">{account.is_archived ? 'Archived' : 'Active'}</span>
-                  </div>
+        <div className="space-y-6">
+          <dl className="grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-4 lg:gap-5">
+            {([['You have', have, Landmark, '#17B47E'], ['You owe', owe, CreditCard, '#E5569A'], [`Net total in ${currency}`, net, net < 0 ? TrendingDown : TrendingUp, '#7A5AF5']] as const).map(([label, value, icon, color], i) => (
+              <div key={label} className={cn('card flex items-center gap-3.5 p-4 min-w-0', i === 2 && 'max-sm:col-span-2 max-sm:order-first')}>
+                <CategoryIcon icon={icon} color={color} className="hidden md:inline-flex w-12 h-12" />
+                <div className="min-w-0">
+                  <dt className="text-[15px] text-surface-500 dark:text-surface-400">{label}</dt>
+                  <dd className={cn('leading-tight font-extrabold tracking-tight tabular-nums break-words sm:text-2xl', i === 2 ? 'text-3xl' : 'text-lg')}>{formatCurrency(value, currency)}</dd>
                 </div>
-              );
-            })}
-          </div>
-          {totalPages > 1 && (
-            <div className="flex items-center justify-center gap-2 mt-6">
-              <button disabled={page <= 1} onClick={() => setPage(p => Math.max(1, p - 1))} className="btn-secondary px-3 py-1.5 text-xs disabled:opacity-50">Previous</button>
-              <span className="text-sm text-surface-500 dark:text-surface-400">Page {page} of {totalPages}</span>
-              <button disabled={page >= totalPages} onClick={() => setPage(p => Math.min(totalPages, p + 1))} className="btn-secondary px-3 py-1.5 text-xs disabled:opacity-50">Next</button>
-            </div>
+              </div>
+            ))}
+          </dl>
+
+          {GROUPS.map(([title, types]) => {
+            const group = main.filter((a) => types.includes(a.type));
+            if (!group.length) return null;
+            return (
+              <section key={title} aria-label={title}>
+                <h2 className="card-title mb-3">{title}</h2>
+                <div className={title === 'Cards' ? 'space-y-4' : 'grid gap-4 lg:gap-5 md:grid-cols-2'}>
+                  {group.map((a) => (title === 'Cards'
+                    ? <CardPanel key={a.id} account={a} planned={plannedFor(a)} onPay={() => setPaying(a)} onEdit={() => setEditing(a)} onStatement={() => setStatement(a)} /> : tile(a)))}
+                </div>
+              </section>
+            );
+          })}
+
+          {others.length > 0 && (
+            <section aria-labelledby="other-currencies">
+              <h2 id="other-currencies" className="card-title">Other currencies</h2>
+              <p className="mt-0.5 mb-3 text-sm text-surface-500 dark:text-surface-400">Not added to your {currency} total.</p>
+              <div className="grid gap-4 lg:gap-5 md:grid-cols-2">
+                {others.map((a) => (a.type === 'credit' ? <div key={a.id} className="md:col-span-2"><CardPanel account={a} onPay={() => setPaying(a)} onEdit={() => setEditing(a)} onStatement={() => setStatement(a)} /></div> : tile(a)))}
+              </div>
+            </section>
           )}
-        </>
+        </div>
       )}
 
+      <AccountModal account={editing} onClose={() => setEditing(null)} onSaved={load} />
       <PayAccountModal account={paying} onClose={() => setPaying(null)} onPaid={() => { setPaying(null); load(); }} />
-
-      <StatementModal account={editingStatement} onClose={() => setEditingStatement(null)} onSaved={() => { setEditingStatement(null); load(); }} />
-
-      <Modal isOpen={showModal} onClose={() => setShowModal(false)} title={editing ? 'Edit Account' : 'New Account'}>
-        <form onSubmit={formSubmit(onSubmit)} className="space-y-4">
-          <div>
-            <label className="input-label">Account Name</label>
-            <input type="text" {...register('name')}
-              className="input-field" placeholder="My Checking Account" />
-            {errors.name && <p className="text-xs text-red-500 mt-1">{errors.name.message}</p>}
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="input-label">Type</label>
-              <select {...register('type')} className="select-field">
-                <option value="checking">Checking</option>
-                <option value="savings">Savings</option>
-                <option value="credit">Credit</option>
-                <option value="investment">Investment</option>
-                <option value="cash">Cash</option>
-                <option value="loan">Loan</option>
-                <option value="other">Other</option>
-              </select>
-            </div>
-            <div>
-              <label className="input-label">Balance</label>
-              <input type="number" step="0.01" {...register('balance')}
-                className="input-field" />
-              {errors.balance && <p className="text-xs text-red-500 mt-1">{errors.balance.message}</p>}
-              {['credit', 'loan'].includes(watch('type')) && <p className="text-xs text-surface-500 dark:text-surface-400 mt-1">Enter money you owe as a negative number.</p>}
-            </div>
-          </div>
-          {watch('type') === 'credit' && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label htmlFor="card-credit_limit" className="input-label">Credit limit</label>
-                <input id="card-credit_limit" type="number" step="0.01" min="0" {...register('credit_limit', { shouldUnregister: true })} className="input-field" placeholder="Optional" />
-                {errors.credit_limit && <p className="text-xs text-red-500 mt-1">{errors.credit_limit.message}</p>}
-              </div>
-              <div>
-                <label htmlFor="card-statement_day" className="input-label">Statement day of month</label>
-                <input id="card-statement_day" type="number" min="1" max="31" {...register('statement_day', { shouldUnregister: true })} className="input-field" placeholder="e.g. 5" />
-                {errors.statement_day && <p className="text-xs text-red-500 mt-1">{errors.statement_day.message}</p>}
-              </div>
-              <div>
-                <label htmlFor="card-due_days" className="input-label">Days until payment is due</label>
-                <input id="card-due_days" type="number" min="1" max="28" {...register('due_days', { shouldUnregister: true })} className="input-field" />
-                {errors.due_days && <p className="text-xs text-red-500 mt-1">{errors.due_days.message}</p>}
-              </div>
-              <div>
-                <label htmlFor="card-min_payment_percent" className="input-label">Minimum payment (%)</label>
-                <input id="card-min_payment_percent" type="number" step="0.01" min="0" max="100" {...register('min_payment_percent', { shouldUnregister: true })} className="input-field" />
-                {errors.min_payment_percent && <p className="text-xs text-red-500 mt-1">{errors.min_payment_percent.message}</p>}
-              </div>
-            </div>
-          )}
-          <div>
-            <label className="input-label">Currency</label>
-            <select {...register('currency')} className="select-field">
-              {CURRENCIES.map(({ code }) => <option key={code} value={code}>{code}</option>)}
-            </select>
-          </div>
-          <div className="flex justify-end gap-3 pt-2">
-            <button type="button" onClick={() => setShowModal(false)} className="btn-secondary">Cancel</button>
-            <button type="submit" className="btn-primary">{editing ? 'Update' : 'Create'}</button>
-          </div>
-        </form>
-      </Modal>
+      <StatementModal account={statement} onClose={() => setStatement(null)} onSaved={() => { setStatement(null); load(); }} />
+      <TransactionModal draft={movingFrom && 'transfer'} accountId={movingFrom?.id} accounts={all} categories={categories} onClose={() => setMovingFrom(null)} onSaved={load} />
     </section>
   );
 }

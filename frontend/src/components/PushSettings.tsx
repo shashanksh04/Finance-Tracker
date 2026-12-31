@@ -29,9 +29,9 @@ export function PushSettings() {
   }, 'Could not turn on notifications');
 
   return (
-    <div className="card p-6 mb-6">
-      <h3 className="text-lg font-semibold text-surface-900 dark:text-surface-100 mb-2">Notifications on this device</h3>
-      <p className={`${TEXT} mb-4`}>Get a notification for upcoming bills and card payments, budgets that are nearly used up, and goals you reach.</p>
+    <section aria-labelledby="on-this-device" className="card p-5 sm:p-6">
+      <h2 id="on-this-device" className="card-title">Notifications on this device</h2>
+      <p className={`${TEXT} mt-1 mb-4`}>Get the alerts you turned on, even when Finance is closed.</p>
 
       {blocker === 'install' && (
         <div className={TEXT}>
@@ -49,16 +49,16 @@ export function PushSettings() {
 
       {!blocker && (on ? (
         <div className="flex flex-wrap gap-3">
-          <button onClick={() => run(async () => { await pushApi.test(); }, 'Could not send a test')} disabled={busy} className="btn-primary">
+          <button type="button" onClick={() => run(async () => { await pushApi.test(); }, 'Could not send a test')} disabled={busy} className="btn-primary">
             <Send className="w-4 h-4" /> Send a test
           </button>
-          <button onClick={() => run(disablePush, 'Could not turn off notifications')} disabled={busy} className="btn-secondary">
+          <button type="button" onClick={() => run(disablePush, 'Could not turn off notifications')} disabled={busy} className="btn-secondary">
             <BellOff className="w-4 h-4" /> Turn off
           </button>
         </div>
       ) : (
-        <button onClick={turnOn} disabled={busy} className="btn-primary"><Bell className="w-4 h-4" /> Turn on</button>
+        <button type="button" onClick={turnOn} disabled={busy} className="btn-primary"><Bell className="w-4 h-4" /> Turn on</button>
       ))}
-    </div>
+    </section>
   );
 }

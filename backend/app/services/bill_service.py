@@ -1,14 +1,19 @@
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import joinedload
 from datetime import datetime, timezone
+from app.models.account import Account
+from app.models.alert import Alert
 from app.models.bill import Bill
-from app.schemas.bill import BillCreate, BillUpdate
+from app.models.transaction import Transaction
+from app.schemas.bill import BillCreate, BillPay, BillUpdate
+from app.schemas.transaction import TransactionCreate
 from app.services.ownership import require_owned_category
 from fastapi import HTTPException, status, UploadFile
 import os
 from app.core.config import settings
 from app.services.ocr_service import OCRService
+from app.services.transaction_service import TransactionService
 from app.services.updates import apply_changes
 
 
@@ -30,7 +35,8 @@ class BillService:
             query = query.where(Bill.is_paid == False)
         result = await self.db.execute(query.order_by(Bill.due_date))
         bills = list(result.unique().scalars().all())
-        return [await self._enrich(b) for b in bills]
+        paid_from = await self._paid_from(user_id)
+        return [await self._enrich(b, paid_from) for b in bills]
 
     async def get_by_id(self, user_id: str, bill_id: str) -> dict:
         result = await self.db.execute(
@@ -54,6 +60,58 @@ class BillService:
         await self.db.refresh(bill)
         return await self._enrich(bill)
 
+    async def pay(self, user_id: str, bill_id: str, data: BillPay) -> dict:
+        """Mark a bill paid and, if an account is given, take the money out of it."""
+        bill = await self._lock(user_id, bill_id)
+        if bill.is_paid:
+            raise HTTPException(status_code=409, detail="This bill is already marked as paid")
+        if data.account_id:
+            created = await TransactionService(self.db).create(user_id, TransactionCreate(
+                account_id=data.account_id, category_id=bill.category_id, amount=data.amount or float(bill.amount),
+                type="expense", description=bill.name, date=data.paid_date,
+            ))
+            payment = await self.db.get(Transaction, created["id"])
+            payment.bill_id = bill.id
+        bill.is_paid, bill.paid_date = True, data.paid_date
+        await self._clear_alerts(bill)
+        await self.db.flush()
+        return await self.get_by_id(user_id, bill_id)
+
+    async def unpay(self, user_id: str, bill_id: str) -> dict:
+        """Undo `pay`: the bill is due again and the payment it recorded is removed."""
+        bill = await self._lock(user_id, bill_id)
+        payments = await self.db.execute(select(Transaction.id).where(
+            Transaction.bill_id == bill.id, Transaction.user_id == user_id, Transaction.deleted_at.is_(None)))
+        for txn_id in payments.scalars().all():
+            await TransactionService(self.db).delete(user_id, txn_id)
+        bill.is_paid, bill.paid_date = False, None
+        await self.db.flush()
+        return await self.get_by_id(user_id, bill_id)
+
+    async def _clear_alerts(self, bill: Bill) -> None:
+        """A settled bill needs no attention. If it is due again after an undo, a new alert is made."""
+        await self.db.execute(update(Alert).where(
+            Alert.user_id == bill.user_id, Alert.type == "bill_due", Alert.deleted_at.is_(None),
+            Alert.title.in_((f"{bill.name} is due", f"{bill.name} is overdue")),
+        ).values(deleted_at=datetime.now(timezone.utc).replace(tzinfo=None)))
+
+    async def _lock(self, user_id: str, bill_id: str) -> Bill:
+        """The bill, held so that two taps cannot pay it twice."""
+        bill = (await self.db.execute(
+            select(Bill).where(Bill.id == bill_id, Bill.user_id == user_id, Bill.deleted_at.is_(None)).with_for_update()
+        )).scalar_one_or_none()
+        if not bill:
+            raise HTTPException(status_code=404, detail="Bill not found")
+        return bill
+
+    async def _paid_from(self, user_id: str, bill_id: str | None = None) -> dict[str, str]:
+        """The account each recorded bill payment came from, by bill."""
+        where = [Transaction.user_id == user_id, Transaction.deleted_at.is_(None)]
+        where.append(Transaction.bill_id == bill_id if bill_id else Transaction.bill_id.isnot(None))
+        rows = await self.db.execute(
+            select(Transaction.bill_id, Account.name).join(Account, Account.id == Transaction.account_id).where(*where))
+        return dict(rows.tuples().all())
+
     async def delete(self, user_id: str, bill_id: str) -> bool:
         result = await self.db.execute(
             select(Bill).where(Bill.id == bill_id, Bill.user_id == user_id, Bill.deleted_at.is_(None))
@@ -61,6 +119,7 @@ class BillService:
         bill = result.scalar_one_or_none()
         if not bill:
             raise HTTPException(status_code=404, detail="Bill not found")
+        await self._clear_alerts(bill)
         bill.deleted_at = datetime.now(timezone.utc).replace(tzinfo=None)
         await self.db.flush()
         return True
@@ -93,6 +152,7 @@ class BillService:
         parsed = OCRService.parse_bill_text(ocr_text)
         bill.ocr_text = ocr_text
         await self.db.flush()
+        await self.db.refresh(bill)
         enriched = await self._enrich(bill)
         enriched["extracted_amount"] = parsed["amount"]
         enriched["extracted_due_date"] = parsed["due_date"]
@@ -100,7 +160,9 @@ class BillService:
         enriched["confidence"] = parsed["confidence"]
         return enriched
 
-    async def _enrich(self, bill: Bill) -> dict:
+    async def _enrich(self, bill: Bill, paid_from: dict[str, str] | None = None) -> dict:
+        if paid_from is None:
+            paid_from = await self._paid_from(bill.user_id, bill.id) if bill.is_paid else {}
         cat_name = None
         if bill.category:
             cat_name = bill.category.name
@@ -114,6 +176,7 @@ class BillService:
             "ocr_text": bill.ocr_text,
             "is_paid": bill.is_paid,
             "paid_date": bill.paid_date.isoformat() if bill.paid_date else None,
+            "paid_from": paid_from.get(bill.id) if bill.is_paid else None,
             "category_id": bill.category_id,
             "category_name": cat_name,
             "notes": bill.notes,

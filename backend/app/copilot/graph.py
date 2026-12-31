@@ -36,7 +36,6 @@ def build_copilot_graph(db: AsyncSession, user, llm: ChatOllama):
             "financial_data": "financial_data",
             "analysis": "analysis",
             "advisor": "advisor",
-            "response_emitter": "response_emitter",
         },
     )
 

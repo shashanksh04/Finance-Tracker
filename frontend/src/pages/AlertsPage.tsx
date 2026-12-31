@@ -1,137 +1,124 @@
-import { useState, useEffect, useCallback } from 'react';
-import { Bell, CheckCheck, X, AlertTriangle, Info, AlertCircle, RefreshCw, Settings } from 'lucide-react';
-import { alertsApi, toList } from '../services/api';
-import { Alert, AlertPreference } from '../types';
-import { PageHeader } from '../components/ui/PageHeader';
-import { Modal } from '../components/ui/Modal';
-import { LoadingSpinner } from '../components/ui/LoadingSpinner';
-import { EmptyState } from '../components/ui/EmptyState';
-import { useWebSocket } from '../hooks/useWebSocket';
-import { formatCurrency, formatRelativeTime, cn, getSeverityColor } from '../utils/format';
+import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { Bell, Check, RefreshCw, X } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { CategoryIcon } from '../components/CategoryIcon';
+import { HomeCard } from '../components/home/SpendingCards';
+import { LoadFailed } from '../components/ui/LoadFailed';
+import { LoadingSpinner } from '../components/ui/LoadingSpinner';
+import { PageHeader } from '../components/ui/PageHeader';
+import { usePlanDialogs } from '../hooks/usePlanDialogs';
+import { useWebSocket } from '../hooks/useWebSocket';
+import { alertsApi, billsApi, toList } from '../services/api';
+import type { Alert, AlertPreference, Bill } from '../types';
+import { ALERT_KINDS } from '../utils/alerts';
+import { formatDay, getErrorMessage } from '../utils/format';
 
-const severityIcons = { info: Info, warning: AlertTriangle, critical: AlertCircle };
+const round = 'inline-flex items-center justify-center w-11 h-11 flex-shrink-0 rounded-full bg-surface-100 dark:bg-surface-800 hover:bg-surface-200 dark:hover:bg-surface-700';
+
+/** The server's times are in UTC but don't say so. */
+function dayOf(createdAt: string): string {
+  const time = new Date(/Z|[+-]\d\d:\d\d$/.test(createdAt) ? createdAt : `${createdAt}Z`);
+  return formatDay((time > new Date() ? new Date() : time).toISOString());
+}
 
 export function AlertsPage() {
-  const [alerts, setAlerts] = useState<Alert[]>([]);
-  const [preferences, setPreferences] = useState<AlertPreference[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [showPrefs, setShowPrefs] = useState(false);
+  const [alerts, setAlerts] = useState<Alert[] | null>(null);
+  const [bills, setBills] = useState<Bill[]>([]);
+  const [prefs, setPrefs] = useState<AlertPreference[]>([]);
+  const [failed, setFailed] = useState(false);
+  const [onlyNew, setOnlyNew] = useState(false);
+  const [checking, setChecking] = useState(false);
 
   const load = useCallback(async () => {
-    setLoading(true);
+    billsApi.getAll(true).then(({ data }) => setBills(toList(data))).catch(() => {});
+    alertsApi.getPreferences().then(({ data }) => setPrefs(data)).catch(() => {});
     try {
-      const { data: aData } = await alertsApi.getAll();
-      const { data: pData } = await alertsApi.getPreferences();
-      setAlerts(toList(aData)); setPreferences(pData);
-    } finally { setLoading(false); }
+      const { data } = await alertsApi.getAll();
+      setAlerts(toList(data));
+      setFailed(false);
+    } catch { setFailed(true); }
   }, []);
-
   useEffect(() => { load(); }, [load]);
+  useWebSocket({ alerts_updated: load, alert_read: load, alert_dismissed: load, dashboard_updated: load });
+  const { open, dialogs } = usePlanDialogs(load);
 
-  useWebSocket({
-    alerts_updated: () => load(),
-    alert_read: () => load(),
-    alert_dismissed: () => load(),
-  });
-
-  const markRead = async (id: string) => {
-    try { await alertsApi.markRead(id); setAlerts((prev) => prev.map((a) => a.id === id ? { ...a, is_read: true } : a)); } catch (err: any) { toast.error(err?.response?.data?.detail || 'Failed to mark as read'); }
-  };
-
-  const dismiss = async (id: string) => {
-    try { await alertsApi.dismiss(id); setAlerts((prev) => prev.filter((a) => a.id !== id)); } catch (err: any) { toast.error(err?.response?.data?.detail || 'Failed to dismiss'); }
-  };
-
-  const generateAlerts = async () => {
-    try { const { data } = await alertsApi.generate(); toast.success(data.message); load(); } catch (err: any) { toast.error(err?.response?.data?.detail || 'Failed to generate alerts'); }
-  };
-
-  const togglePreference = async (pref: AlertPreference) => {
+  const change = async (work: () => Promise<unknown>, next: (all: Alert[]) => Alert[], problem: string) => {
     try {
-      await alertsApi.updatePreference(pref.alert_type, { enabled: !pref.enabled, threshold: pref.threshold });
-      load();
-    } catch (err: any) { toast.error(err?.response?.data?.detail || 'Failed to update preference'); }
+      await work();
+      setAlerts((all) => all && next(all));
+    } catch (err) { toast.error(getErrorMessage(err, problem)); }
+  };
+  const read = (id: string) => change(() => alertsApi.markRead(id), (all) => all.map((a) => (a.id === id ? { ...a, is_read: true } : a)), 'Could not mark it as read');
+  const readAll = () => change(alertsApi.markAllRead, (all) => all.map((a) => ({ ...a, is_read: true })), 'Could not mark them as read');
+  const dismiss = (id: string) => change(() => alertsApi.dismiss(id), (all) => all.filter((a) => a.id !== id), 'Could not remove it');
+  const check = async () => {
+    setChecking(true);
+    try {
+      const { data } = await alertsApi.generate();
+      toast.success(data.count ? `${data.count} new ${data.count === 1 ? 'alert' : 'alerts'}` : 'Nothing new');
+      await load();
+    } catch (err) { toast.error(getErrorMessage(err, 'Could not check for alerts')); } finally { setChecking(false); }
   };
 
-  if (loading) return <section className="page-container"><LoadingSpinner size="lg" /></section>;
-
-  const alertTypeLabels: Record<string, string> = {
-    spending_limit: 'Spending Limit',
-    budget_exceeded: 'Budget Exceeded',
-    goal_milestone: 'Goal Milestone',
-    unusual_spending: 'Unusual Spending',
-    bill_due: 'Bill Due Reminder',
-    card_due: 'Card Payment Due',
-    account_low: 'Low Account Balance',
-    recurring_failed: 'Recurring Failed',
-    monthly_summary: 'Monthly Summary',
-  };
+  const all = alerts || [];
+  const fresh = all.filter((a) => !a.is_read);
+  const shown = onlyNew ? fresh : all;
+  const known = prefs.filter((p) => ALERT_KINDS[p.alert_type]);
+  const billFor = (a: Alert) => (a.type === 'bill_due' ? bills.find((b) => a.title === `${b.name} is due` || a.title === `${b.name} is overdue`) : undefined);
 
   return (
     <section className="page-container">
-      <PageHeader title="Alerts" subtitle="Stay informed about your finances"
-        action={
-          <div className="flex gap-2">
-            <button onClick={generateAlerts} className="btn-secondary"><RefreshCw className="w-4 h-4" /> Generate</button>
-            <button onClick={() => setShowPrefs(true)} className="btn-secondary"><Settings className="w-4 h-4" /> Preferences</button>
-          </div>
-        } />
-
-      {alerts.length === 0 ? (
-        <EmptyState title="No alerts" description="You're all caught up! No alerts to show." />
-      ) : (
-        <div className="space-y-2">
-          {alerts.map((alert) => {
-            const Icon = severityIcons[alert.severity] || Info;
-            return (
-              <div key={alert.id} className={cn('card-hover p-4 flex items-start gap-4', !alert.is_read && 'ring-2 ring-primary-500/10')}>
-                <div className={cn('w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0',
-                  alert.severity === 'critical' ? 'bg-red-50 dark:bg-red-900/30' : alert.severity === 'warning' ? 'bg-amber-50 dark:bg-amber-900/30' : 'bg-primary-50 dark:bg-primary-900/30')}>
-                  <Icon className={cn('w-5 h-5', alert.severity === 'critical' ? 'text-red-500 dark:text-red-400' : alert.severity === 'warning' ? 'text-amber-500 dark:text-amber-400' : 'text-primary-500 dark:text-primary-400')} />
-                </div>
-                <div className="flex-1">
-                  <div className="flex items-center gap-2 mb-0.5">
-                    <h4 className="text-sm font-semibold text-surface-900 dark:text-surface-100">{alert.title}</h4>
-                    {!alert.is_read && <span className="w-2 h-2 bg-primary-500 rounded-full" />}
-                  </div>
-                  <p className="text-sm text-surface-600 dark:text-surface-400">{alert.message}</p>
-                  <p className="text-xs text-surface-400 dark:text-surface-500 mt-1">{formatRelativeTime(alert.created_at)}</p>
-                </div>
-                <div className="flex items-center gap-1">
-                  {!alert.is_read && (
-                    <button onClick={() => markRead(alert.id)} className="p-2 hover:bg-primary-50 dark:hover:bg-primary-900/30 rounded-lg" title="Mark as read">
-                      <CheckCheck className="w-4 h-4 text-primary-500" />
-                    </button>
-                  )}
-                  <button onClick={() => dismiss(alert.id)} className="p-2 hover:bg-red-50 dark:hover:bg-red-900/30 rounded-lg" title="Dismiss">
-                    <X className="w-4 h-4 text-red-400" />
-                  </button>
-                </div>
+      <PageHeader title="Alerts" subtitle="What needs your attention" />
+      {!alerts ? (failed ? <LoadFailed onRetry={load} /> : <LoadingSpinner />) : (
+        <div className="grid items-start gap-4 lg:gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+          <div className="card p-5 sm:p-6 min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
+              <div role="group" aria-label="Show" className="seg">
+                {([[false, `All (${all.length})`], [true, `New (${fresh.length})`]] as const).map(([value, label]) => <button key={label} type="button" aria-pressed={onlyNew === value} onClick={() => setOnlyNew(value)} className={onlyNew === value ? 'seg-item-active' : 'seg-item'}>{label}</button>)}
               </div>
-            );
-          })}
+              {fresh.length > 0 && <button type="button" onClick={readAll} className="btn-soft"><Check aria-hidden="true" className="w-4 h-4" /> Mark all as read</button>}
+            </div>
+            {!shown.length ? (
+              <div className="py-12 text-center">
+                <CategoryIcon icon={Bell} color="#17B47E" />
+                <h2 className="card-title mt-3">You're all caught up</h2>
+                <p className="mt-1 text-[15px] text-surface-500 dark:text-surface-400">New alerts will show up here.</p>
+              </div>
+            ) : (
+              <ul className="divide-y divide-surface-200 dark:divide-surface-700">
+                {shown.map((a) => {
+                  const kind = ALERT_KINDS[a.type];
+                  const bill = billFor(a);
+                  return (
+                    <li key={a.id} className="flex flex-wrap items-center gap-x-3.5 gap-y-1 py-3.5">
+                      <CategoryIcon icon={kind?.icon || Bell} color={a.severity === 'critical' ? '#D1442B' : kind?.color} />
+                      <div className="flex-1 min-w-[10rem]">
+                        <h2 className="font-bold break-words">{a.title}{!a.is_read && <span className="inline-block w-2 h-2 ml-2 rounded-full align-middle bg-red-600 dark:bg-red-400"><span className="sr-only">New</span></span>}</h2>
+                        <p className="text-[15px] break-words text-surface-600 dark:text-surface-300">{a.message}</p>
+                        <p className="text-sm text-surface-500 dark:text-surface-400">{dayOf(a.created_at)}</p>
+                      </div>
+                      <div className="flex items-center gap-2 max-sm:w-full max-sm:pl-14">
+                        {bill ? <button type="button" onClick={() => open('pay', bill.id)} className="btn-soft">Mark paid</button> : kind && <Link to={kind.to} className="btn-soft">{kind.linkText}</Link>}
+                        {!a.is_read && <button type="button" onClick={() => read(a.id)} aria-label={`Mark "${a.title}" as read`} title="Mark as read" className={round}><Check aria-hidden="true" className="w-4 h-4" /></button>}
+                        <button type="button" onClick={() => dismiss(a.id)} aria-label={`Remove "${a.title}"`} title="Remove" className={round}><X aria-hidden="true" className="w-4 h-4" /></button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+          <HomeCard title="What you hear about">
+            <p className="text-[15px] text-surface-500 dark:text-surface-400">{known.length > 0 && `${known.filter((p) => p.enabled).length} of ${known.length} alerts are on. `}Choose which ones you get, such as bills, budgets and low balances.</p>
+            <div className="flex flex-wrap gap-2 mt-3">
+              <Link to="/settings#alerts" className="btn-soft">Alert settings</Link>
+              <button type="button" onClick={check} disabled={checking} className="btn-soft"><RefreshCw aria-hidden="true" className={`w-4 h-4 ${checking ? 'animate-spin' : ''}`} /> Check now</button>
+            </div>
+          </HomeCard>
         </div>
       )}
-
-      <Modal isOpen={showPrefs} onClose={() => setShowPrefs(false)} title="Alert Preferences" size="lg">
-        <div className="space-y-4">
-          {preferences.map((pref) => (
-            <div key={pref.id} className="flex items-center justify-between py-3 border-b border-surface-100 last:border-0">
-              <div>
-                <p className="text-sm font-medium text-surface-900 dark:text-surface-100">{alertTypeLabels[pref.alert_type] || pref.alert_type}</p>
-                <p className="text-xs text-surface-500 dark:text-surface-400">Threshold: {pref.threshold ? formatCurrency(Number(pref.threshold)) : 'Not set'}</p>
-              </div>
-              <button
-                onClick={() => togglePreference(pref)}
-                className={cn('relative inline-flex h-6 w-11 items-center rounded-full transition-colors', pref.enabled ? 'bg-primary-600' : 'bg-surface-300 dark:bg-surface-600')}
-              >
-                <span className={cn('inline-block h-4 w-4 transform rounded-full bg-white dark:bg-surface-100 transition-transform', pref.enabled ? 'translate-x-6' : 'translate-x-1')} />
-              </button>
-            </div>
-          ))}
-        </div>
-      </Modal>
+      {dialogs}
     </section>
   );
 }
