@@ -5,7 +5,8 @@ from app.core.database import get_db
 from app.api.deps import get_current_user
 from app.models.user import User
 from app.models.login_record import LoginRecord
-from app.schemas.admin import AdminStatsResponse, DailyLoginCount
+from app.schemas.admin import AdminStatsResponse, AdminUser, DailyLoginCount, ResetLink
+from app.services.auth_service import AuthService
 
 router = APIRouter(prefix="/api/admin", tags=["Admin"])
 
@@ -56,3 +57,17 @@ async def get_admin_stats(
         today_logins=today_logins,
         daily_logins=daily_logins,
     )
+
+
+@router.get("/users", response_model=list[AdminUser])
+async def list_users(db: AsyncSession = Depends(get_db), _: User = Depends(require_admin)):
+    """People who can sign in."""
+    return (await db.execute(select(User).where(User.deleted_at.is_(None), User.is_active.is_(True)).order_by(User.full_name))).scalars().all()
+
+
+@router.post("/users/{user_id}/reset-link", response_model=ResetLink)
+async def create_reset_link(user_id: str, db: AsyncSession = Depends(get_db), admin: User = Depends(require_admin)):
+    # Otherwise a borrowed admin sign-in could take the account over without its password.
+    if user_id == admin.id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="To change your own password, use Settings.")
+    return await AuthService(db).create_reset_link(user_id)

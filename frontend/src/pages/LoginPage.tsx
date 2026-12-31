@@ -24,6 +24,7 @@ export function LoginPage() {
         <AuthProblem text={problem} />
         <button type="submit" disabled={isSubmitting} className="btn-primary w-full !min-h-[48px] !text-base">{isSubmitting ? 'Signing in…' : 'Sign in'}</button>
       </form>
+      <p className="mt-4 text-center text-[15px]"><Link to="/reset-password" className="text-link underline">Forgot your password?</Link></p>
       {signUpsOpen && <p className="mt-4 text-center text-[15px] text-surface-500 dark:text-surface-400">New here? <Link to="/register" className="text-link underline">Create an account</Link></p>}
     </AuthCard>
   );

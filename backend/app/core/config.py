@@ -20,6 +20,15 @@ class Settings(BaseSettings):
     # account can always be created, so a new install is never locked out.
     ALLOW_SIGN_UPS: bool = False
 
+    # The account that emails password reset links. Without it, only an admin or
+    # the server can make them.
+    SMTP_HOST: str = "smtp.gmail.com"
+    SMTP_PORT: int = 587
+    SMTP_USER: str = ""
+    SMTP_PASSWORD: str = ""
+    # The address emails come from, when it isn't SMTP_USER.
+    MAIL_FROM: str = ""
+
     REDIS_URL: str = f"redis://:{os.getenv('REDIS_PASSWORD', '')}@localhost:6379/0"
     CELERY_BROKER_URL: str = f"redis://:{os.getenv('REDIS_PASSWORD', '')}@localhost:6379/1"
     CELERY_RESULT_BACKEND: str = f"redis://:{os.getenv('REDIS_PASSWORD', '')}@localhost:6379/2"
@@ -52,6 +61,10 @@ class Settings(BaseSettings):
     class Config:
         env_file = ".env"
         case_sensitive = True
+
+    @property
+    def can_email(self) -> bool:
+        return bool(self.SMTP_USER and self.SMTP_PASSWORD)
 
     @property
     def cors_origins_list(self) -> List[str]:

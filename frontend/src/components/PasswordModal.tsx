@@ -3,6 +3,7 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import toast from 'react-hot-toast';
 import { authApi } from '../services/api';
+import { useAuthStore } from '../store/authStore';
 import { getErrorMessage } from '../utils/format';
 import { PASSWORD_HINT, PasswordForm, passwordSchema } from '../utils/validation';
 import { Modal } from './ui/Modal';
@@ -21,8 +22,10 @@ export function PasswordModal({ isOpen, onClose }: { isOpen: boolean; onClose: (
   const save = async (form: PasswordForm) => {
     setBusy(true);
     try {
-      await authApi.changePassword(form.current_password, form.new_password);
-      toast.success('Password changed');
+      // Everyone signed in with the old password is signed out, so this device needs the new sign-in.
+      const { data } = await authApi.changePassword(form.current_password, form.new_password);
+      useAuthStore.setState({ tokens: data });
+      toast.success('Password changed. Your other devices are signed out.');
       onClose();
     } catch (err) { toast.error(getErrorMessage(err, 'Could not change the password')); } finally { setBusy(false); }
   };

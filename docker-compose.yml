@@ -41,6 +41,12 @@ services:
       CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD}@redis:6379/2
       SECRET_KEY: ${SECRET_KEY}
       ALLOW_SIGN_UPS: ${ALLOW_SIGN_UPS:-false}
+      # Emails password reset links. See docs/OPERATIONS.md.
+      SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      MAIL_FROM: ${MAIL_FROM:-}
       CORS_ORIGINS: https://finance.shashankakumar.com,https://neha.shashankakumar.com,http://localhost:5173,http://localhost:8081
       OLLAMA_BASE_URL: https://ollama.com
       OLLAMA_MODEL: gpt-oss:120b-cloud

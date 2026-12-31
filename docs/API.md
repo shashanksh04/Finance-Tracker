@@ -104,6 +104,8 @@ documented in [ARCHITECTURE.md](ARCHITECTURE.md#cashflow-projection).
 | `PUT` | `/api/accounts/{account_id}/statement` | AccountResponse | — | — |
 | `GET` | `/api/accounts/{account_id}/summary` | AccountSummary | — | — |
 | `GET` | `/api/admin/stats` | AdminStatsResponse | — | — |
+| `GET` | `/api/admin/users` | AdminUser | — | array |
+| `POST` | `/api/admin/users/{user_id}/reset-link` | ResetLink | — | — |
 | `GET` | `/api/alerts/` |  | unread_only, limit | array |
 | `POST` | `/api/alerts/generate` | — | — | — |
 | `GET` | `/api/alerts/preferences` |  | — | — |
@@ -116,7 +118,8 @@ documented in [ARCHITECTURE.md](ARCHITECTURE.md#cashflow-projection).
 | `GET` | `/api/analysis/dashboard` | DashboardSummary | — | — |
 | `GET` | `/api/analysis/net-worth-trend` | — | months | — |
 | `GET` | `/api/analysis/period` | PeriodAnalysisResponse | period, year, month, quarter, account_id, category_id | — |
-| `POST` | `/api/auth/change-password` | — | — | — |
+| `POST` | `/api/auth/change-password` | TokenResponse | — | — |
+| `POST` | `/api/auth/forgot-password` | — | — | — |
 | `POST` | `/api/auth/login` | TokenResponse | — | — |
 | `POST` | `/api/auth/logout` | — | — | — |
 | `GET` | `/api/auth/me` | UserResponse | — | — |
@@ -124,6 +127,8 @@ documented in [ARCHITECTURE.md](ARCHITECTURE.md#cashflow-projection).
 | `PUT` | `/api/auth/profile` | UserResponse | — | — |
 | `POST` | `/api/auth/refresh` | TokenResponse | — | — |
 | `POST` | `/api/auth/register` | TokenResponse | — | — |
+| `GET` | `/api/auth/reset-options` | ResetOptions | — | — |
+| `POST` | `/api/auth/reset-password` | — | — | — |
 | `GET` | `/api/auth/sign-ups` | SignUpStatus | — | — |
 | `GET` | `/api/bills/` |  | unpaid_only | array |
 | `POST` | `/api/bills/` | BillResponse | — | array |

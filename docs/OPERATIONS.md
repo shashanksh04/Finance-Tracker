@@ -90,6 +90,42 @@ New accounts are blocked unless `ALLOW_SIGN_UPS=true`; existing ones are not aff
 put that line in `.env`, run `docker compose up -d app`, and have them sign up. Then remove it and run
 the same command again. With `deploy.sh`, use `backend/.env` and `sudo systemctl restart finance-api`.
 
+## Resetting a forgotten password
+
+A reset uses a link that works once, for an hour. Once email is set up (below), "Forgot your password?" on
+the sign-in page sends it. An admin can also make one for someone else on the Admin page, and this prints one
+for any account, your own included:
+
+```bash
+docker compose exec app python -m app.reset_password you@example.com
+```
+
+The link starts with the first address in `CORS_ORIGINS`. Changing or resetting a password signs out every
+device that used the old one. Any that signed in before this was added may stay signed in for up to a week.
+
+### Emailing reset links with Gmail
+
+1. Choose the Gmail account to send from. A separate one is best: its password will be stored on the server.
+2. Turn on 2-Step Verification for it at <https://myaccount.google.com/security>.
+3. Create an app password at <https://myaccount.google.com/apppasswords>. Google shows 16 letters, once.
+4. Add both to `.env`, with no spaces in the password:
+
+   ```
+   SMTP_USER=you@gmail.com
+   SMTP_PASSWORD=abcdefghijklmnop
+   ```
+
+5. Restart the app and send yourself a link. This also says what is wrong if it fails:
+
+   ```bash
+   docker compose up -d app
+   docker compose exec app python -m app.reset_password you@example.com --email
+   ```
+
+One person gets at most 3 emails an hour. To stop sending, or if the password leaks, delete the app password
+in the Google account. For another provider, also set `SMTP_HOST`, `SMTP_PORT` (587 or 465) and `MAIL_FROM`.
+Failures are in `docker compose logs app`, as "A password reset email could not be sent".
+
 ## Rotating `OLLAMA_API_KEY`
 
 This is the fix for the largest outstanding problem, and the restart requirement is easy to get

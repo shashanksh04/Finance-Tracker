@@ -6,7 +6,7 @@ from app.models.category import Category
 from app.models.alert import AlertPreference
 from app.models.account import Account
 from app.core.config import settings
-from app.core.security import hash_password, verify_password, create_access_token, create_refresh_token, decode_token
+from app.core.security import RESET_LINK_MINUTES, hash_password, verify_password, create_access_token, create_refresh_token, create_reset_token, decode_token, made_for_current_password
 from app.schemas.auth import UserCreate, UserLogin
 from fastapi import HTTPException, status
 
@@ -39,6 +39,10 @@ class AuthService:
     def __init__(self, db: AsyncSession):
         self.db = db
 
+    @staticmethod
+    def _tokens(user: User) -> dict:
+        return {"access_token": create_access_token(user), "refresh_token": create_refresh_token(user), "token_type": "bearer"}
+
     async def sign_ups_open(self) -> bool:
         if settings.ALLOW_SIGN_UPS:
             return True
@@ -70,11 +74,7 @@ class AuthService:
         await self._seed_default_account(user.id)
         self.db.add(LoginRecord(user_id=user.id))
         await self.db.flush()
-        return {
-            "access_token": create_access_token(user.id),
-            "refresh_token": create_refresh_token(user.id),
-            "token_type": "bearer",
-        }
+        return self._tokens(user)
 
     async def _seed_default_categories(self, user_id: str):
         for cat in DEFAULT_EXPENSE_CATEGORIES:
@@ -97,11 +97,7 @@ class AuthService:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User inactive")
         self.db.add(LoginRecord(user_id=user.id))
         await self.db.flush()
-        return {
-            "access_token": create_access_token(user.id),
-            "refresh_token": create_refresh_token(user.id),
-            "token_type": "bearer",
-        }
+        return self._tokens(user)
 
     async def refresh_token(self, refresh_token: str) -> dict:
         from app.core.security import is_token_blacklisted, blacklist_token
@@ -115,12 +111,10 @@ class AuthService:
         user = result.scalar_one_or_none()
         if not user or not user.is_active:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User inactive or not found")
+        if not made_for_current_password(payload, user):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Password changed, sign in again")
         await blacklist_token(payload.jti, settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400)
-        return {
-            "access_token": create_access_token(payload.sub),
-            "refresh_token": create_refresh_token(payload.sub),
-            "token_type": "bearer",
-        }
+        return self._tokens(user)
 
     async def get_profile(self, user_id: str) -> User:
         result = await self.db.execute(select(User).where(User.id == user_id))
@@ -155,11 +149,28 @@ class AuthService:
         await self.db.flush()
         return user
 
-    async def change_password(self, user_id: str, current_password: str, new_password: str) -> bool:
+    async def change_password(self, user_id: str, current_password: str, new_password: str) -> dict:
+        """Signs out everywhere else. The new tokens keep this device signed in."""
         result = await self.db.execute(select(User).where(User.id == user_id))
         user = result.scalar_one_or_none()
         if not user or not verify_password(current_password, user.password_hash):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Current password is incorrect")
         user.password_hash = hash_password(new_password)
-        await self.db.flush()
-        return True
+        await self.db.commit()  # before the reply, as the next request already needs it
+        return self._tokens(user)
+
+    async def create_reset_link(self, user_id: str) -> dict:
+        """The secret end of a link that lets this person choose a new password."""
+        user = await self.db.get(User, user_id)
+        if not user or user.deleted_at or not user.is_active:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+        return {"token": create_reset_token(user), "minutes": RESET_LINK_MINUTES}
+
+    async def reset_password(self, token: str, new_password: str) -> None:
+        """Every sign-in made with the old password stops working."""
+        payload = decode_token(token)
+        user = await self.db.get(User, payload.sub) if payload and payload.type == "reset" else None
+        if not user or user.deleted_at or not user.is_active or not made_for_current_password(payload, user):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This link has expired or was already used. Ask for a new one.")
+        user.password_hash = hash_password(new_password)
+        await self.db.commit()  # before the reply, as the next request already needs it

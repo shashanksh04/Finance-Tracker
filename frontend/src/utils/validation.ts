@@ -6,17 +6,22 @@ export const loginSchema = z.object({
 });
 export type LoginForm = z.infer<typeof loginSchema>;
 
+export const forgotSchema = loginSchema.pick({ email: true });
+export type ForgotForm = z.infer<typeof forgotSchema>;
+
 export const PASSWORD_HINT = 'At least 8 characters, with a capital and a small letter, a number and a symbol.';
+
+const strongPassword = z.string()
+  .min(8, 'Password must be at least 8 characters')
+  .regex(/[A-Z]/, 'Password must contain at least one uppercase letter')
+  .regex(/[a-z]/, 'Password must contain at least one lowercase letter')
+  .regex(/\d/, 'Password must contain at least one digit')
+  .regex(/[!@#$%^&*(),.?":{}|<>~`_\-=+\[\];'\\|]/, 'Password must contain at least one special character');
 
 export const registerSchema = z.object({
   full_name: z.string().trim().min(1, 'Name is required').max(100, 'Name too long'),
   email: z.string().email('Please enter a valid email'),
-  password: z.string()
-    .min(8, 'Password must be at least 8 characters')
-    .regex(/[A-Z]/, 'Password must contain at least one uppercase letter')
-    .regex(/[a-z]/, 'Password must contain at least one lowercase letter')
-    .regex(/\d/, 'Password must contain at least one digit')
-    .regex(/[!@#$%^&*(),.?":{}|<>~`_\-=+\[\];'\\|]/, 'Password must contain at least one special character'),
+  password: strongPassword,
 });
 export type RegisterForm = z.infer<typeof registerSchema>;
 
@@ -120,17 +125,12 @@ export const profileSchema = z.object({
 });
 export type ProfileForm = z.infer<typeof profileSchema>;
 
-export const passwordSchema = z.object({
-  current_password: z.string().min(1, 'Current password is required'),
-  new_password: z.string()
-    .min(8, 'New password must be at least 8 characters')
-    .regex(/[A-Z]/, 'Password must contain at least one uppercase letter')
-    .regex(/[a-z]/, 'Password must contain at least one lowercase letter')
-    .regex(/\d/, 'Password must contain at least one digit')
-    .regex(/[!@#$%^&*(),.?":{}|<>~`_\-=+\[\];'\\|]/, 'Password must contain at least one special character'),
-  confirm_password: z.string().min(1, 'Please confirm your password'),
-}).refine((d) => d.new_password === d.confirm_password, {
-  message: 'Passwords do not match',
-  path: ['confirm_password'],
-});
+const twice = { message: 'Passwords do not match', path: ['confirm_password'] };
+const newPassword = { new_password: strongPassword, confirm_password: z.string().min(1, 'Please confirm your password') };
+
+export const passwordSchema = z.object({ current_password: z.string().min(1, 'Current password is required'), ...newPassword })
+  .refine((d) => d.new_password === d.confirm_password, twice);
 export type PasswordForm = z.infer<typeof passwordSchema>;
+
+export const resetSchema = z.object(newPassword).refine((d) => d.new_password === d.confirm_password, twice);
+export type ResetForm = z.infer<typeof resetSchema>;

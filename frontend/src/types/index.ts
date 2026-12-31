@@ -15,6 +15,12 @@ export interface DailyLoginCount {
   count: number;
 }
 
+export interface AdminUser {
+  id: string;
+  full_name: string;
+  email: string;
+}
+
 export interface AdminStats {
   total_users: number;
   today_logins: number;

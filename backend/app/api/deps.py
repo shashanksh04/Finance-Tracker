@@ -4,7 +4,7 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.core.database import get_db
-from app.core.security import decode_token, is_token_blacklisted
+from app.core.security import decode_token, is_token_blacklisted, made_for_current_password
 from app.models.user import User
 
 security_scheme = HTTPBearer(auto_error=False)
@@ -25,6 +25,8 @@ async def get_current_user(
     user = result.scalar_one_or_none()
     if not user or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found or inactive")
+    if not made_for_current_password(payload, user):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Password changed, sign in again")
     return user
 
 
@@ -40,4 +42,5 @@ async def get_optional_user(
     if await is_token_blacklisted(payload.jti):
         return None
     result = await db.execute(select(User).where(User.id == payload.sub, User.deleted_at.is_(None), User.is_active == True))
-    return result.scalar_one_or_none()
+    user = result.scalar_one_or_none()
+    return user if user and made_for_current_password(payload, user) else None

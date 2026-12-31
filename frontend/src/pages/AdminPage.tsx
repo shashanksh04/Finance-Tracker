@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { CalendarDays, KeyRound, UserRound } from 'lucide-react';
 import { CategoryIcon } from '../components/CategoryIcon';
 import { HomeCard } from '../components/home/SpendingCards';
+import { ResetLinks } from '../components/ResetLinks';
 import { LoadFailed } from '../components/ui/LoadFailed';
 import { LoadingSpinner } from '../components/ui/LoadingSpinner';
 import { PageHeader } from '../components/ui/PageHeader';
@@ -49,6 +50,7 @@ export function AdminPage() {
               ))}
             </ul>
           </HomeCard>
+          <ResetLinks />
           <p className="text-sm text-surface-500 dark:text-surface-400">Only admins can see this page.</p>
         </div>
       )}

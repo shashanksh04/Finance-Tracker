@@ -11,6 +11,10 @@ were never given release notes at the time; they are recorded here for the first
 
 ### Security
 
+- **Forgotten passwords can be reset** with a link that works once, for an hour. "Forgot your password?" emails it
+  once an email account is set up (see OPERATIONS.md). An admin can also make one on the Admin page, and
+  `python -m app.reset_password <email>` prints one on the server.
+- **Changing or resetting a password signs out other devices.** They used to stay signed in.
 - **New accounts are blocked by default.** Anyone who found the site could create one. Set
   `ALLOW_SIGN_UPS=true` to allow it. Existing accounts keep working, and a new install can still create
   its first account.

@@ -1,5 +1,5 @@
 import axios, { AxiosError } from 'axios';
-import { AdminStats, AlertPreference, AuthTokens, Bill, CategoryMonthTotals, HomeData, InsightsData, InsightsPeriod, MonthSummary, NetWorthTrend, RecurringTransaction, UpcomingData, UpcomingItem, User } from '../types';
+import { AdminStats, AdminUser, AlertPreference, AuthTokens, Bill, CategoryMonthTotals, HomeData, InsightsData, InsightsPeriod, MonthSummary, NetWorthTrend, RecurringTransaction, UpcomingData, UpcomingItem, User } from '../types';
 
 const api = axios.create({
   baseURL: '/api',
@@ -100,7 +100,10 @@ export const authApi = {
   getMe: () => api.get('/auth/me'),
   updateProfile: (data: { full_name?: string; settings?: { currency: string } }) => api.put<User>('/auth/profile', data),
   changePassword: (current_password: string, new_password: string) =>
-    api.post('/auth/change-password', { current_password, new_password }),
+    api.post<AuthTokens>('/auth/change-password', { current_password, new_password }),
+  canEmailReset: () => api.get<{ email: boolean }>('/auth/reset-options').then((r) => r.data.email),
+  forgotPassword: (email: string) => api.post('/auth/forgot-password', { email }),
+  resetPassword: (token: string, new_password: string) => api.post('/auth/reset-password', { token, new_password }),
   logout: () => api.post('/auth/logout'),
 };
 
@@ -333,6 +336,8 @@ export const onboardingApi = {
 
 export const adminApi = {
   getStats: () => api.get<AdminStats>('/admin/stats'),
+  getUsers: () => api.get<AdminUser[]>('/admin/users'),
+  createResetLink: (id: string) => api.post<{ token: string; minutes: number }>(`/admin/users/${id}/reset-link`),
 };
 
 export const importApi = {
