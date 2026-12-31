@@ -4,9 +4,9 @@ CURRENCY_SYMBOLS = {
 }
 
 
-def get_currency_symbol(user) -> str:
-    cur = (user.settings or {}).get("currency", "USD") if user else "USD"
-    return CURRENCY_SYMBOLS.get(cur, "$")
+def currency_symbol(code: str) -> str:
+    """What to write in front of an amount: the symbol, or the code when it has none here."""
+    return CURRENCY_SYMBOLS.get(code, f"{code} ")
 
 
 def get_currency_code(user) -> str:

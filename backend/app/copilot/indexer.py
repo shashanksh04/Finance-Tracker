@@ -1,10 +1,15 @@
 from typing import Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, or_
+from app.models.account import Account
 from app.models.memory import FinancialMemory
 from app.models.transaction import Transaction
 from app.models.bill import Bill
 from app.embeddings.embedding_service import EmbeddingService
+
+
+def _transaction_note(txn: Transaction, currency: str) -> str:
+    return f"[{txn.type.upper()}] {txn.description}: {txn.amount:.2f} {currency}"
 
 
 class IndexingService:
@@ -35,11 +40,13 @@ class IndexingService:
 
     async def index_transaction(self, transaction_id: str) -> bool:
         result = await self.db.execute(
-            select(Transaction).where(Transaction.id == transaction_id, Transaction.deleted_at.is_(None))
+            select(Transaction, Account.currency).join(Account, Account.id == Transaction.account_id)
+            .where(Transaction.id == transaction_id, Transaction.deleted_at.is_(None))
         )
-        txn = result.scalar_one_or_none()
-        if not txn:
+        found = result.one_or_none()
+        if not found:
             return False
+        txn, currency = found
 
         text = txn.description
         if txn.merchant:
@@ -52,7 +59,7 @@ class IndexingService:
             memory = FinancialMemory(
                 user_id=txn.user_id,
                 key=f"txn_{txn.id[:8]}",
-                value=f"[{txn.type.upper()}] {txn.description}: {txn.amount:.2f}",
+                value=_transaction_note(txn, currency),
                 context=text[:200],
                 embedding=embedding,
                 embedding_vector=embedding,
@@ -120,9 +127,10 @@ class IndexingService:
                 stats["errors"] += 1
 
         txn_result = await self.db.execute(
-            select(Transaction).where(Transaction.user_id == user_id, Transaction.deleted_at.is_(None))
+            select(Transaction, Account.currency).join(Account, Account.id == Transaction.account_id)
+            .where(Transaction.user_id == user_id, Transaction.deleted_at.is_(None))
         )
-        for txn in txn_result.scalars().all():
+        for txn, currency in txn_result.all():
             try:
                 text = txn.description
                 if txn.merchant:
@@ -136,13 +144,14 @@ class IndexingService:
                 )
                 mem = existing.scalar_one_or_none()
                 if mem:
+                    mem.value = _transaction_note(txn, currency)
                     mem.embedding = embedding
                     mem.embedding_vector = embedding
                 else:
                     mem = FinancialMemory(
                         user_id=user_id,
                         key=f"txn_{txn.id[:8]}",
-                        value=f"[{txn.type.upper()}] {txn.description}: {txn.amount:.2f}",
+                        value=_transaction_note(txn, currency),
                         context=text[:200],
                         embedding=embedding,
                         embedding_vector=embedding,

@@ -10,7 +10,7 @@ from app.services.splits import LINE_AMOUNT, LINE_CATEGORY, by_category
 from app.models.goal import Goal
 from app.models.bill import Bill
 from app.copilot.state import CopilotState
-from app.core.currency import CURRENCY_SYMBOLS
+from app.core.currency import currency_symbol
 from app.services.one_currency import accounts_in_one_currency
 
 
@@ -21,7 +21,7 @@ def make_context_builder(db: AsyncSession, user):
         # Only one currency is added up, the same one the pages show.
         currency, in_currency, others = await accounts_in_one_currency(db, user_id)
         account_ids = [a.id for a in in_currency]
-        sym = CURRENCY_SYMBOLS.get(currency, f"{currency} ")
+        sym = currency_symbol(currency)
         today = date.today()
         month_start = today.replace(day=1)
         month_end = (month_start + timedelta(days=32)).replace(day=1)
@@ -125,7 +125,8 @@ def make_context_builder(db: AsyncSession, user):
         parts = [
             f"User: {name}",
             accts,
-            f"Totals are for accounts in {currency} only." + (f" There are also accounts in {', '.join(others)}." if others else ""),
+            f"Totals are for accounts in {currency} only, and budgets, goals and bills are in {currency}."
+            + (f" There are also accounts in {', '.join(others)}. Never add amounts in different currencies together." if others else ""),
             f"This month ({month_start} to {today}): income {sym}{cm_income:.2f}, expenses {sym}{cm_expense:.2f}",
             f"Last month ({last_month_start} to {last_month_end}): income {sym}{lm_income:.2f}, expenses {sym}{lm_expense:.2f}",
             f"Top categories this month: {cm_cats}",

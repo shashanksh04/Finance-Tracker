@@ -18,7 +18,8 @@ from app.copilot.graph import build_copilot_graph
 from app.copilot.agents.base import create_llm
 from app.copilot.nodes.insight_generator import run_insights
 from app.models.transaction import Transaction
-from app.core.currency import get_currency_symbol
+from app.core.currency import currency_symbol
+from app.services.one_currency import accounts_in_one_currency
 from datetime import date
 
 
@@ -170,21 +171,23 @@ class CopilotService:
     ) -> DecisionSimulationResponse:
         today = date.today()
         month_start = today.replace(day=1)
+        currency, accounts, _ = await accounts_in_one_currency(self.db, user_id)
         r = await self.db.execute(
             select(sa_func.coalesce(sa_func.sum(Transaction.amount), 0))
             .where(
                 Transaction.user_id == user_id,
+                Transaction.account_id.in_([a.id for a in accounts]),
                 Transaction.deleted_at.is_(None),
                 Transaction.date >= month_start,
                 Transaction.type == "expense",
             )
         )
         monthly_expense = float(r.scalar() or 0)
-        sym = get_currency_symbol(self.user)
+        sym = currency_symbol(currency)
 
         prompt = (
             f"You are a financial advisor. The user is considering spending "
-            f"{request.amount:.2f} on '{request.scenario}' "
+            f"{sym}{request.amount:.2f} on '{request.scenario}' "
             f"in the '{request.category or 'general'}' category ({request.timeframe}).\n\n"
             f"Current monthly expenses: {sym}{monthly_expense:.2f}\n\n"
             f"Provide:\n1. Impact analysis\n2. 3-5 recommendations\n"

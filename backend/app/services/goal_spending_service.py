@@ -1,16 +1,18 @@
 from datetime import date, timedelta
-from decimal import Decimal
-from sqlalchemy import select, func
+from sqlalchemy import extract, select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.goal import Goal
 from app.models.transaction import Transaction
 from app.models.memory import FinancialMemory
 from app.embeddings.embedding_service import EmbeddingService
-from app.core.currency import CURRENCY_SYMBOLS
+from app.core.currency import currency_symbol
+from app.services.one_currency import accounts_in_one_currency
 
 
-async def detect_goal_spending_conflicts(db: AsyncSession, user_id: str, currency: str = "USD") -> list[dict]:
-    sym = CURRENCY_SYMBOLS.get(currency, "$")
+async def detect_goal_spending_conflicts(db: AsyncSession, user_id: str, preferred: str = None) -> list[dict]:
+    currency, accounts, _ = await accounts_in_one_currency(db, user_id, preferred)
+    sym = currency_symbol(currency)
+    mine = Transaction.account_id.in_([a.id for a in accounts])
     today = date.today()
     month_start = today.replace(day=1)
     month_end = (month_start + timedelta(days=32)).replace(day=1)
@@ -25,23 +27,23 @@ async def detect_goal_spending_conflicts(db: AsyncSession, user_id: str, currenc
 
     income_r = await db.execute(
         select(func.coalesce(func.sum(Transaction.amount), 0))
-        .where(Transaction.user_id == user_id, Transaction.deleted_at.is_(None), Transaction.date >= month_start,
+        .where(mine, Transaction.user_id == user_id, Transaction.deleted_at.is_(None), Transaction.date >= month_start,
                Transaction.date < month_end, Transaction.type == "income")
     )
     monthly_income = float(income_r.scalar() or 0)
 
     expense_r = await db.execute(
         select(func.coalesce(func.sum(Transaction.amount), 0))
-        .where(Transaction.user_id == user_id, Transaction.deleted_at.is_(None), Transaction.date >= month_start,
+        .where(mine, Transaction.user_id == user_id, Transaction.deleted_at.is_(None), Transaction.date >= month_start,
                Transaction.date < month_end, Transaction.type == "expense")
     )
     monthly_expense = float(expense_r.scalar() or 0)
 
     monthly_subq = (
         select(func.sum(Transaction.amount).label("total"))
-        .where(Transaction.user_id == user_id, Transaction.deleted_at.is_(None), Transaction.date >= last_3_start,
+        .where(mine, Transaction.user_id == user_id, Transaction.deleted_at.is_(None), Transaction.date >= last_3_start,
                Transaction.date < month_end, Transaction.type == "expense")
-        .group_by(func.date_trunc("month", Transaction.date))
+        .group_by(extract("year", Transaction.date), extract("month", Transaction.date))
         .subquery()
     )
     avg_expense_r = await db.execute(

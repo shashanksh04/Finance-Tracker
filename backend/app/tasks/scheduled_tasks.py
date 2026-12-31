@@ -114,7 +114,7 @@ async def _detect_goal_conflicts():
         users = list(result.scalars().all())
         total = 0
         for user in users:
-            alerts = await detect_goal_spending_conflicts(db, user.id, user.settings.get("currency", "USD") if user.settings else "USD")
+            alerts = await detect_goal_spending_conflicts(db, user.id)
             total += len(alerts)
         await db.commit()
         print(f"Detected {total} goal-spending conflicts for {len(users)} users")

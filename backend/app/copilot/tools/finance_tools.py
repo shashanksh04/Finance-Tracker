@@ -1,4 +1,4 @@
-from decimal import Decimal
+from collections import defaultdict
 from datetime import date, timedelta
 from typing import Optional
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,15 +11,11 @@ from app.models.account import Account
 from app.services.analysis_service import AnalysisService
 from app.services.splits import LINE_AMOUNT, LINE_CATEGORY, by_category, in_category, load_shares
 from app.services.one_currency import accounts_in_one_currency
-from app.core.currency import CURRENCY_SYMBOLS, get_currency_symbol
+from app.core.currency import currency_symbol
 
 
 def _escape_like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
-def _currency_symbol(user) -> str:
-    return get_currency_symbol(user)
 
 
 async def _find_by_name(db: AsyncSession, model, user_id: str, name: str):
@@ -94,7 +90,7 @@ async def get_spending_by_category(
         for c in cats.scalars().all():
             cat_map[c.id] = c
 
-    sym = CURRENCY_SYMBOLS.get(currency, f"{currency} ")
+    sym = currency_symbol(currency)
     items = []
     total_spent = 0
     for r in rows:
@@ -130,7 +126,8 @@ async def get_budget_health(
     if not budgets:
         return {"budgets": [], "message": "No active budgets found"}
 
-    sym = _currency_symbol(user)
+    currency, _, others = await accounts_in_one_currency(db, user_id)
+    sym = currency_symbol(currency)
     results = []
     for b in budgets:
         pct = b["percentage"]
@@ -148,7 +145,7 @@ async def get_budget_health(
             "status": "over" if pct > 100 else "warning" if pct > 80 else "on_track",
         })
 
-    return {"budgets": results}
+    return {"budgets": results, "currency": currency, "currencies_left_out": others}
 
 
 async def get_recent_transactions(
@@ -177,12 +174,12 @@ async def get_recent_transactions(
     items = []
     for t in txns:
         account = accounts[t.account_id]
-        sym = CURRENCY_SYMBOLS.get(account.currency, f"{account.currency} ")
         items.append({
             "id": t.id,
             "description": t.description,
             "amount": float(t.amount),
-            "formatted": f"{sym}{float(t.amount):.2f}",
+            "formatted": f"{currency_symbol(account.currency)}{float(t.amount):.2f}",
+            "currency": account.currency,
             "account": account.name,
             "type": t.type,
             "merchant": t.merchant,
@@ -212,7 +209,8 @@ async def get_upcoming_bills(
         ).order_by(Bill.due_date)
     )
     bills = result.scalars().all()
-    sym = _currency_symbol(user)
+    currency, _, _ = await accounts_in_one_currency(db, user_id)
+    sym = currency_symbol(currency)
 
     items = []
     for b in bills:
@@ -228,6 +226,7 @@ async def get_upcoming_bills(
     return {
         "bills": items,
         "count": len(items),
+        "currency": currency,
         "total_due": round(sum(float(b.amount) for b in bills), 2),
         "formatted_total": f"{sym}{sum(float(b.amount) for b in bills):.2f}",
     }
@@ -264,9 +263,12 @@ async def compare_periods(
 
     data_a = await get_period_data(period_a)
     data_b = await get_period_data(period_b)
-    sym = _currency_symbol(user)
+    currency, _, others = await accounts_in_one_currency(db, user_id)
+    sym = currency_symbol(currency)
 
     return {
+        "currency": currency,
+        "currencies_left_out": others,
         "period_a": {"label": period_a, "income": data_a["total_income"], "expenses": data_a["total_expenses"]},
         "period_b": {"label": period_b, "income": data_b["total_income"], "expenses": data_b["total_expenses"]},
         "change": {
@@ -288,7 +290,8 @@ async def get_goal_progress(
         select(Goal).where(Goal.user_id == user_id, Goal.deleted_at.is_(None), Goal.status == status)
     )
     goals = result.scalars().all()
-    sym = _currency_symbol(user)
+    currency, _, _ = await accounts_in_one_currency(db, user_id)
+    sym = currency_symbol(currency)
 
     items = []
     for g in goals:
@@ -307,7 +310,7 @@ async def get_goal_progress(
             "formatted_remaining": f"{sym}{remaining:.2f}",
         })
 
-    return {"goals": items, "count": len(items)}
+    return {"goals": items, "count": len(items), "currency": currency}
 
 
 async def get_goal_spending_impact(
@@ -324,7 +327,7 @@ async def get_goal_spending_impact(
     )
     goals = result.scalars().all()
 
-    _, accounts, _ = await accounts_in_one_currency(db, user_id)
+    currency, accounts, others = await accounts_in_one_currency(db, user_id)
     mine = Transaction.account_id.in_([a.id for a in accounts])
     expense_r = await db.execute(
         select(func.coalesce(func.sum(Transaction.amount), 0))
@@ -371,6 +374,8 @@ async def get_goal_spending_impact(
 
     return {
         "goals": items,
+        "currency": currency,
+        "currencies_left_out": others,
         "monthly_income": round(monthly_income, 2),
         "monthly_expenses": round(monthly_expense, 2),
         "monthly_surplus": round(surplus, 2),
@@ -391,20 +396,26 @@ async def get_accounts(
         ).order_by(Account.name)
     )
     accounts = result.scalars().all()
-    sym = _currency_symbol(user)
 
     items = []
+    totals = defaultdict(float)
     for a in accounts:
+        balance = float(a.balance or 0)
+        totals[a.currency] += balance
         items.append({
             "id": a.id,
             "name": a.name,
             "type": a.type,
-            "balance": float(a.balance) if a.balance else 0,
-            "formatted_balance": f"{sym}{float(a.balance):.2f}" if a.balance else f"{sym}0.00",
-            "currency": a.currency or "INR",
+            "balance": balance,
+            "formatted_balance": f"{currency_symbol(a.currency)}{balance:.2f}",
+            "currency": a.currency,
         })
 
-    return {"accounts": items, "count": len(items)}
+    return {
+        "accounts": items,
+        "count": len(items),
+        "total_in_each_currency": {code: f"{currency_symbol(code)}{total:.2f}" for code, total in totals.items()},
+    }
 
 
 async def get_income_summary(
@@ -444,10 +455,13 @@ async def get_income_summary(
 
     if account_name:
         acct = await _find_by_name(db, Account, user_id, account_name)
-        if acct:
-            where.append(Transaction.account_id == acct.id)
-        else:
+        if not acct:
             return {"error": f"Account '{account_name}' not found", "items": []}
+        currency, others, account_ids = acct.currency, [], [acct.id]
+    else:
+        currency, accounts, others = await accounts_in_one_currency(db, user_id)
+        account_ids = [a.id for a in accounts]
+    where.append(Transaction.account_id.in_(account_ids))
 
     query = select(
         func.coalesce(func.sum(Transaction.amount), 0).label("total"),
@@ -471,7 +485,7 @@ async def get_income_summary(
         for c in cats.scalars().all():
             cat_map[c.id] = c
 
-    sym = _currency_symbol(user)
+    sym = currency_symbol(currency)
     sources = []
     for r in cat_rows:
         name = "Uncategorized"
@@ -486,6 +500,8 @@ async def get_income_summary(
 
     return {
         "period": period,
+        "currency": currency,
+        "currencies_left_out": others,
         "total_income": float(row.total),
         "formatted_total": f"{sym}{float(row.total):.2f}",
         "transaction_count": row.count,

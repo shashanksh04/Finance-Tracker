@@ -7,6 +7,7 @@ from app.copilot.state import CopilotState
 from app.copilot.agents.base import dicts_to_langchain
 from app.copilot.tools.finance_tools import compare_periods as _compare_periods
 from app.services.analysis_service import AnalysisService
+from app.services.one_currency import accounts_in_one_currency
 
 
 def make_analysis_agent(db: AsyncSession, user, llm: ChatOllama):
@@ -18,7 +19,8 @@ def make_analysis_agent(db: AsyncSession, user, llm: ChatOllama):
             """Get period analysis with income, expenses, trends, category breakdown."""
             svc = AnalysisService(db)
             result = await svc.get_period_analysis(_uid, period, year, month, quarter)
-            return json.dumps(result, default=str)
+            currency, _, others = await accounts_in_one_currency(db, _uid)
+            return json.dumps({"currency": currency, "currencies_left_out": others, **result}, default=str)
 
         @tool
         async def compare_periods_tool(period_a: str, period_b: str, category: str = None) -> str:
@@ -31,7 +33,8 @@ def make_analysis_agent(db: AsyncSession, user, llm: ChatOllama):
 
         system = SystemMessage(content=(
             "You are a financial analysis assistant. Use the available tools to perform deep analysis "
-            "of the user's finances. Provide clear insights with numbers."
+            "of the user's finances. Provide clear insights with numbers. Every figure is in the currency the tool names; "
+            "if it left other currencies out, say so."
         ))
         history = dicts_to_langchain(state["messages"][-5:])
         agent_messages = [system] + history

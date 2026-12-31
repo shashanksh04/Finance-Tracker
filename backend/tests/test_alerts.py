@@ -5,21 +5,27 @@ from datetime import date, timedelta
 from types import SimpleNamespace
 
 import pytest
+import pytest_asyncio
 from fastapi import HTTPException
+from sqlalchemy import select
 
 from app.copilot import copilot_service
 from app.copilot.copilot_service import UNAVAILABLE, CopilotService, StreamingCallbackHandler
+from app.copilot.indexer import IndexingService
+from app.copilot.nodes import insight_generator
 from app.copilot.nodes.context_builder import make_context_builder
+from app.copilot.tools import finance_tools
 from app.copilot.tools.action_tools import make_action_tools
 from app.copilot.tools.finance_tools import get_recent_transactions, get_spending_by_category
-from app.models import Account, Alert, AlertPreference, Category, Goal, RecurringTransaction, User
+from app.models import Account, Alert, AlertPreference, Bill, Budget, Category, FinancialMemory, Goal, RecurringTransaction, User
 from app.schemas.bill import BillPay
 from app.schemas.category import CategoryMonthTotals
-from app.schemas.copilot import CopilotRequest, ProposedAction
+from app.schemas.copilot import CopilotRequest, DecisionSimulationRequest, ProposedAction
 from app.services import alert_service
 from app.services.alert_service import AlertService
 from app.services.bill_service import BillService
 from app.services.category_service import CategoryService
+from app.services.goal_spending_service import detect_goal_spending_conflicts
 from app.services.recurring_service import RecurringService
 from tests.test_home import TODAY, YESTERDAY, _bill, _put, _txn, db  # noqa: F401
 
@@ -159,6 +165,15 @@ async def test_category_month_totals(db):
     assert got == {"currency": "USD", "totals": {"food": {"amount": 15, "count": 2}, "pay": {"amount": 900, "count": 1}}}
 
 
+def _formatted(got):
+    """Every amount written out for the model, however deep."""
+    if isinstance(got, list):
+        return [v for item in got for v in _formatted(item)]
+    if not isinstance(got, dict):
+        return []
+    return [v for k, v in got.items() if k.startswith("formatted")] + [v for item in got.values() for v in _formatted(item)]
+
+
 class TestCopilot:
     async def _events(self, db, monkeypatch, run):
         monkeypatch.setattr(copilot_service, "create_llm", lambda callbacks=None: callbacks[0])
@@ -196,6 +211,81 @@ class TestCopilot:
         assert {t["formatted"] for t in (await get_recent_transactions(db, "me", user))["transactions"]} == {"$10.00", "€500.00"}
         context = (await make_context_builder(db, user)({"user_id": "me", "message": "hi"}))["financial_context"]
         assert "expenses $10.00" in context and "Euro (checking): balance 7.00 EUR" in context
+
+    @pytest_asyncio.fixture
+    async def two_currencies(self, db):
+        await _put(db, Account(id="euro", user_id="me", name="Euro trip", type="checking", balance=600, currency="EUR"))
+        await _txn(db, 10)
+        await _txn(db, 500, account_id="euro")
+        await _txn(db, 80, type="income")
+        await _txn(db, 7000, type="income", account_id="euro")
+
+    async def test_income_is_in_one_currency_or_the_accounts_own(self, db, two_currencies):
+        got = await finance_tools.get_income_summary(db, "me", None)
+        assert (got["formatted_total"], got["currency"], got["currencies_left_out"], got["transaction_count"]) == ("$80.00", "USD", ["EUR"], 1)
+        assert [s["amount"] for s in got["sources"]] == [80]
+        trip = await finance_tools.get_income_summary(db, "me", None, account_name="euro")
+        assert (trip["formatted_total"], trip["currencies_left_out"]) == ("€7000.00", [])
+
+    async def test_accounts_keep_their_own_currency(self, db, two_currencies):
+        got = await finance_tools.get_accounts(db, "me", None)
+        assert {a["name"]: a["formatted_balance"][0] for a in got["accounts"]}["Euro trip"] == "€"
+        assert got["total_in_each_currency"]["EUR"] == "€600.00"
+
+    @pytest.mark.parametrize("chosen, sign, code, spent", [("EUR", "€", "EUR", 500), ("GBP", "$", "USD", 10)])
+    async def test_every_tool_names_the_currency_it_added_up(self, db, two_currencies, chosen, sign, code, spent):
+        """Nobody has pounds here, so choosing them falls back to the currency most accounts use."""
+        user = await db.get(User, "me")
+        user.settings = {"currency": chosen}
+        db.add_all([
+            Goal(user_id="me", name="Trip", target_amount=100, current_amount=1, status="active"),
+            Bill(user_id="me", name="Power", amount=20, due_date=TODAY, is_paid=False),
+            Budget(user_id="me", amount=300, period="monthly", start_date=TODAY.replace(day=1)),
+        ])
+        await db.flush()
+        t = finance_tools
+        for got in (await t.get_budget_health(db, "me", user), await t.get_upcoming_bills(db, "me", user), await t.compare_periods(db, "me", user),
+                    await t.get_goal_progress(db, "me", user), await t.get_goal_spending_impact(db, "me", user), await t.get_income_summary(db, "me", user)):
+            assert got["currency"] == code
+            assert {v[0] for v in _formatted(got)} <= {sign}
+        assert (await t.get_budget_health(db, "me", user))["budgets"][0]["formatted_spent"] == f"{sign}{spent}.00"
+
+    async def test_figures_sent_to_the_model_are_in_one_currency(self, db, two_currencies, monkeypatch):
+        sent = []
+
+        async def capture(self, url, json=None, **kwargs):
+            sent.append(json["messages"][-1]["content"])
+            raise RuntimeError("no model in tests")
+
+        monkeypatch.setattr("httpx.AsyncClient.post", capture)
+        user = await db.get(User, "me")
+        for chosen in ("USD", "EUR"):
+            user.settings = {"currency": chosen}
+            await insight_generator.run_insights(db, "me", user, [])
+            await CopilotService(db, user).simulate_decision("me", DecisionSimulationRequest(scenario="Bike", amount=25))
+        assert "income $80.00, expenses $10.00" in sent[0]
+        assert "$25.00 on 'Bike'" in sent[1] and "expenses: $10.00" in sent[1]
+        assert "income €7000.00, expenses €500.00" in sent[2]
+        assert "€25.00 on 'Bike'" in sent[3] and "expenses: €500.00" in sent[3]
+
+    async def test_goal_warnings_use_one_currency(self, db, two_currencies, monkeypatch):
+        async def embed(text):
+            return None
+        monkeypatch.setattr("app.services.goal_spending_service.EmbeddingService.embed", embed)
+        await _put(db, Goal(user_id="me", name="Trip", target_amount=3000, current_amount=0, status="active", deadline=TODAY + timedelta(days=30)))
+        (warning,) = await detect_goal_spending_conflicts(db, "me")
+        assert (warning["available_surplus"], warning["deficit"]) == (70, 2930)
+        (note,) = (await db.execute(select(FinancialMemory.value))).scalars()
+        assert "needs $3000/month" in note and "leaves only $70/month" in note
+
+    async def test_search_notes_name_the_currency(self, db, two_currencies, monkeypatch):
+        async def embed(text):
+            return [1.0, 0.0]
+        monkeypatch.setattr("app.copilot.indexer.EmbeddingService.embed", embed)
+        for _ in range(2):  # the second run refreshes the notes it already has
+            await IndexingService(db).reindex_user("me")
+        notes = [m.value for m in (await db.execute(select(FinancialMemory))).scalars()]
+        assert len(notes) == 4 and sum(n.endswith("500.00 EUR") for n in notes) == 1
 
     async def test_unknown_names_are_not_guessed(self, db):
         proposed = []

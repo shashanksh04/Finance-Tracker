@@ -7,7 +7,8 @@ from app.models.goal import Goal
 from app.models.memory import FinancialMemory
 from app.embeddings.embedding_service import EmbeddingService
 from app.core.config import settings
-from app.core.currency import get_currency_symbol
+from app.core.currency import currency_symbol
+from app.services.one_currency import accounts_in_one_currency
 
 
 async def run_insights(db: AsyncSession, user_id: str, user, messages: list):
@@ -20,19 +21,21 @@ async def run_insights(db: AsyncSession, user_id: str, user, messages: list):
 
         today = date.today()
         month_start = today.replace(day=1)
+        currency, accounts, _ = await accounts_in_one_currency(db, user_id)
+        mine = Transaction.account_id.in_([a.id for a in accounts])
 
         income_r = await db.execute(
             select(sa_func.coalesce(sa_func.sum(Transaction.amount), 0))
-            .where(Transaction.user_id == user_id, Transaction.deleted_at.is_(None), Transaction.date >= month_start, Transaction.type == "income")
+            .where(mine, Transaction.user_id == user_id, Transaction.deleted_at.is_(None), Transaction.date >= month_start, Transaction.type == "income")
         )
         expense_r = await db.execute(
             select(sa_func.coalesce(sa_func.sum(Transaction.amount), 0))
-            .where(Transaction.user_id == user_id, Transaction.deleted_at.is_(None), Transaction.date >= month_start, Transaction.type == "expense")
+            .where(mine, Transaction.user_id == user_id, Transaction.deleted_at.is_(None), Transaction.date >= month_start, Transaction.type == "expense")
         )
         income = float(income_r.scalar() or 0)
         expense = float(expense_r.scalar() or 0)
         surplus = income - expense
-        sym = get_currency_symbol(user)
+        sym = currency_symbol(currency)
 
         goal_r = await db.execute(
             select(Goal).where(Goal.user_id == user_id, Goal.deleted_at.is_(None), Goal.status == "active")
@@ -49,7 +52,7 @@ async def run_insights(db: AsyncSession, user_id: str, user, messages: list):
                 days = max(0, delta)
                 if days > 0 and remaining > 0:
                     suggested = round(remaining / days * 30, 2)
-            line = f"{g.name}: {current:.0f}/{target:.0f}"
+            line = f"{g.name}: {sym}{current:.0f}/{sym}{target:.0f}"
             if suggested:
                 line += f" need {sym}{suggested:.0f}/mo"
             goal_lines.append(line)

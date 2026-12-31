@@ -946,9 +946,6 @@ class TestCopilotIgnoresDeletedRecords:
         assert "expenses: $30.00" in sent[1]
 
     async def test_goal_conflict_warnings(self, db, deleted_records, monkeypatch):
-        if db.bind.dialect.name == "sqlite":
-            pytest.skip("uses date_trunc, which only Postgres has")
-
         async def embed(text):
             return None
 
