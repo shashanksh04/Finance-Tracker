@@ -1,6 +1,6 @@
 from typing import List, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, text, or_
+from sqlalchemy import select, or_
 from app.models.memory import FinancialMemory
 from app.models.transaction import Transaction
 from app.models.bill import Bill
@@ -39,23 +39,21 @@ class RAGEngine:
         min_score: float,
     ) -> List[dict]:
         try:
-            vec_str = "[" + ",".join(str(v) for v in query_vec) + "]"
-            sql = text("""
-                SELECT id, key, value, context, memory_type, importance,
-                       1 - (embedding_vector <=> :query_vec::vector) AS similarity
-                FROM financial_memories
-                WHERE user_id = :user_id
-                  AND deleted_at IS NULL
-                  AND embedding_vector IS NOT NULL
-                  AND 1 - (embedding_vector <=> :query_vec::vector) >= :min_score
-                ORDER BY similarity DESC
-                LIMIT :top_k
-            """)
-            result = await self.db.execute(
-                sql,
-                {"query_vec": vec_str, "user_id": user_id, "top_k": top_k, "min_score": min_score},
-            )
-            rows = result.all()
+            similarity = 1 - FinancialMemory.embedding_vector.cosine_distance(query_vec)
+            # In its own savepoint, so that if it fails the other searches still work.
+            async with self.db.begin_nested():
+                result = await self.db.execute(
+                    select(
+                        FinancialMemory.id, FinancialMemory.key, FinancialMemory.value, FinancialMemory.context,
+                        FinancialMemory.memory_type, FinancialMemory.importance, similarity.label("similarity"),
+                    ).where(
+                        FinancialMemory.user_id == user_id,
+                        FinancialMemory.deleted_at.is_(None),
+                        FinancialMemory.embedding_vector.is_not(None),
+                        similarity >= min_score,
+                    ).order_by(similarity.desc()).limit(top_k)
+                )
+                rows = result.all()
             return [
                 {
                     "id": r.id,

@@ -14,10 +14,12 @@ from app.copilot.copilot_service import UNAVAILABLE, CopilotService, StreamingCa
 from app.copilot.indexer import IndexingService
 from app.copilot.nodes import insight_generator
 from app.copilot.nodes.context_builder import make_context_builder
+from app.copilot.rag_engine import RAGEngine
 from app.copilot.tools import finance_tools
 from app.copilot.tools.action_tools import make_action_tools
 from app.copilot.tools.finance_tools import get_recent_transactions, get_spending_by_category
 from app.models import Account, Alert, AlertPreference, Bill, Budget, Category, FinancialMemory, Goal, RecurringTransaction, User
+from app.models.transaction_split import TransactionSplit
 from app.schemas.bill import BillPay
 from app.schemas.category import CategoryMonthTotals
 from app.schemas.copilot import CopilotRequest, DecisionSimulationRequest, ProposedAction
@@ -286,6 +288,73 @@ class TestCopilot:
             await IndexingService(db).reindex_user("me")
         notes = [m.value for m in (await db.execute(select(FinancialMemory))).scalars()]
         assert len(notes) == 4 and sum(n.endswith("500.00 EUR") for n in notes) == 1
+
+    async def test_comparing_one_category(self, db):
+        await _put(db, Category(id="fun", user_id="me", name="Fun", type="expense"))
+        last_month = TODAY.replace(day=1) - timedelta(days=1)
+        await _txn(db, 40, last_month)
+        await _txn(db, 10)
+        await _txn(db, 500, category_id="fun")
+        split = await _txn(db, 30, category_id=None, is_split=True)
+        db.add_all([TransactionSplit(transaction_id=split.id, category_id=c, amount=a, position=i) for i, (c, a) in enumerate((("food", 5), ("fun", 25)))])
+        await db.flush()
+        got = await finance_tools.compare_periods(db, "me", None, category="foo")
+        assert (got["category"], got["period_a"]["expenses"], got["period_b"]["expenses"], got["change"]["expenses"]) == ("Food", 40, 15, -25)
+        everything = await finance_tools.compare_periods(db, "me", None)
+        assert (everything["category"], everything["period_b"]["expenses"]) == ("all", 540)
+        assert "not found" in (await finance_tools.compare_periods(db, "me", None, category="golf"))["error"]
+
+    async def test_goals_by_status(self, db):
+        for name, saved, status in (("Trip", 1, "active"), ("Bike", 100, "active"), ("Car", 5, "completed"), ("Boat", 1, "cancelled")):
+            db.add(Goal(user_id="me", name=name, target_amount=100, current_amount=saved, status=status))
+        await db.flush()
+
+        async def names(**kw):
+            return {g["name"]: g["status"] for g in (await finance_tools.get_goal_progress(db, "me", None, **kw))["goals"]}
+        done = {"Bike": "completed", "Car": "completed"}
+        assert await names(status="active") == {"Trip": "active"}
+        assert await names(status="completed") == done
+        assert await names(status="all") == await names() == {"Trip": "active", **done}
+
+    async def test_insights_are_saved_after_a_chat(self, db, monkeypatch):
+        """Each chat uses its own connection for this, so only a commit makes them last."""
+        await _txn(db, 10)
+        await _put(db, FinancialMemory(user_id="me", key="insight_2020-01-01", value="Old day.", memory_type="insight"))
+        await db.commit()
+        reply, working = "", True
+
+        async def post(self, url, json=None, **kwargs):
+            assert not db.in_transaction()  # nothing is held open while the model thinks
+            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"message": {"content": reply}})
+
+        async def embed(text):
+            if not working:
+                raise RuntimeError("no embeddings")
+            return [1.0, 0.0]
+        monkeypatch.setattr("httpx.AsyncClient.post", post)
+        monkeypatch.setattr("app.embeddings.embedding_service.EmbeddingService.embed", embed)
+
+        async def saved():
+            await insight_generator.run_insights(db, "me", None, [])
+            await db.rollback()
+            rows = (await db.execute(select(FinancialMemory).where(FinancialMemory.key != "insight_2020-01-01", FinancialMemory.deleted_at.is_(None)))).scalars().all()
+            assert {m.key for m in rows} <= {f"insight_{TODAY.isoformat()}"}
+            await db.commit()
+            return sorted(m.value for m in rows)
+
+        reply = '["Food is up.", "You kept half."]'
+        assert await saved() == ["Food is up.", "You kept half."]
+        assert "Food is up." in [m["value"] for m in await RAGEngine(db).hybrid_search("how am I doing", "me")]
+        await db.commit()
+        reply = 'Here you go:\n```json\n["Food is down.", 7]\n```'
+        assert await saved() == ["Food is down."]
+        reply = "[]"
+        assert await saved() == ["Food is down."]
+        reply, working = "Save more.\nSpend less.", False
+        assert await saved() == ["Save more.", "Spend less."]
+        waiting = (await db.execute(select(FinancialMemory.value).where(FinancialMemory.embedding.is_(None), FinancialMemory.importance == 0.4))).scalars().all()
+        assert sorted(waiting) == ["Save more.", "Spend less."]
+        assert (await db.execute(select(FinancialMemory).where(FinancialMemory.value == "Old day."))).scalar_one()
 
     async def test_unknown_names_are_not_guessed(self, db):
         proposed = []

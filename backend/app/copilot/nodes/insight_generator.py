@@ -1,6 +1,7 @@
 import json
-from datetime import date
-from sqlalchemy import select, func as sa_func
+import logging
+from datetime import date, datetime, timezone
+from sqlalchemy import select, update, func as sa_func
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.transaction import Transaction
 from app.models.goal import Goal
@@ -9,6 +10,17 @@ from app.embeddings.embedding_service import EmbeddingService
 from app.core.config import settings
 from app.core.currency import currency_symbol
 from app.services.one_currency import accounts_in_one_currency
+
+logger = logging.getLogger(__name__)
+
+
+def _parse_insights(reply: str) -> list[str]:
+    """The model's insights: a JSON array, perhaps with words or a code fence around it, or else plain sentences."""
+    try:
+        found = json.loads(reply[reply.index("["):reply.rindex("]") + 1])
+    except ValueError:
+        found = [line.strip() for line in reply.split("\n") if line.strip().endswith(".")]
+    return [i.strip() for i in found if isinstance(i, str) and i.strip()][:2]
 
 
 async def run_insights(db: AsyncSession, user_id: str, user, messages: list):
@@ -62,6 +74,9 @@ async def run_insights(db: AsyncSession, user_id: str, user, messages: list):
             context += "\nGoals: " + "; ".join(goal_lines)
         context += f"\nMonthly surplus: {sym}{surplus:.2f}"
 
+        # The model can take a while. Nothing is left open in the database meanwhile.
+        await db.commit()
+
         import httpx
         async with httpx.AsyncClient(timeout=30) as client:
             headers = {}
@@ -86,28 +101,29 @@ async def run_insights(db: AsyncSession, user_id: str, user, messages: list):
             )
             response.raise_for_status()
             reply = response.json().get("message", {}).get("content", "")
-            insights = []
-            try:
-                parsed = json.loads(reply)
-                if isinstance(parsed, list):
-                    insights = parsed
-            except (json.JSONDecodeError, TypeError):
-                lines = [l.strip() for l in reply.split("\n") if l.strip()]
-                insights = [l for l in lines if l.endswith(".")][:2]
+        insights = _parse_insights(reply)
+        if not insights:
+            return
 
-            for insight in insights:
+        key = f"insight_{today.isoformat()}"
+        memories = []
+        for insight in insights:
+            memory = FinancialMemory(user_id=user_id, key=key, value=insight, memory_type="insight", importance=0.4)
+            try:
                 emb = await EmbeddingService.embed(insight)
-                memory = FinancialMemory(
-                    user_id=user_id,
-                    key=f"insight_{date.today().isoformat()}",
-                    value=insight,
-                    embedding=emb,
-                    embedding_vector=emb,
-                    memory_type="insight",
-                    importance=0.4,
-                )
-                db.add(memory)
-            await db.flush()
+            except Exception:
+                emb = None
+            if emb:  # Without one it is still saved, and the hourly indexing tries again.
+                memory.embedding = memory.embedding_vector = emb
+            memories.append(memory)
+
+        # The day's latest insights replace the earlier ones, whose figures are out of date.
+        await db.execute(update(FinancialMemory).where(
+            FinancialMemory.user_id == user_id, FinancialMemory.memory_type == "insight",
+            FinancialMemory.key == key, FinancialMemory.deleted_at.is_(None),
+        ).values(deleted_at=datetime.now(timezone.utc).replace(tzinfo=None)))
+        db.add_all(memories)
+        await db.commit()
 
     except Exception:
-        pass
+        logger.warning("Copilot insights were not saved", exc_info=True)

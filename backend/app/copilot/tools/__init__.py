@@ -107,7 +107,7 @@ FINANCE_TOOLS: dict[str, dict[str, Any]] = {
             "type": "function",
             "function": {
                 "name": "compare_periods",
-                "description": "Compare income and expenses between two time periods. Shows the difference in spending patterns.",
+                "description": "Compare income and expenses between two time periods, for one category if given.",
                 "parameters": {
                     "type": "object",
                     "properties": {

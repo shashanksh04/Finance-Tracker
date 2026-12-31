@@ -84,13 +84,13 @@ def create_tools(db, user_id: str, user, proposed_actions: Optional[list] = None
 
     @tool
     async def compare_periods(period_a: str = "this_month", period_b: str = "last_month", category: Optional[str] = None) -> str:
-        """Compare income and expenses between two time periods. Shows the difference in spending patterns."""
+        """Compare income and expenses between two time periods, for one category if given. Periods are this_month, last_month, this_year or last_year."""
         result = await finance_tools.compare_periods(db=_db, user_id=_uid, user=_user, period_a=period_a, period_b=period_b, category=category)
         return json.dumps(result, default=str)
 
     @tool
-    async def get_goal_progress(status: str = "active") -> str:
-        """Get progress on financial goals. Returns current amount, target, remaining, and deadline for each goal."""
+    async def get_goal_progress(status: str = "all") -> str:
+        """Get progress on financial goals. Status is active, completed or all. Returns current amount, target, remaining, and deadline for each goal."""
         result = await finance_tools.get_goal_progress(db=_db, user_id=_uid, user=_user, status=status)
         return json.dumps(result, default=str)
 

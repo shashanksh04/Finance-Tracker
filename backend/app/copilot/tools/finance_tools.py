@@ -241,6 +241,11 @@ async def compare_periods(
     category: Optional[str] = None,
 ) -> dict:
     analysis = AnalysisService(db)
+    cat = None
+    if category:
+        cat = await _find_by_name(db, Category, user_id, category)
+        if not cat:
+            return {"error": f"Category '{category}' not found"}
 
     async def get_period_data(period_label):
         today = date.today()
@@ -259,7 +264,7 @@ async def compare_periods(
         else:
             start = today.replace(day=1)
             end = (start + timedelta(days=32)).replace(day=1)
-        return await analysis._analyze_period(user_id, start, end)
+        return await analysis._analyze_period(user_id, start, end, category_id=cat.id if cat else None)
 
     data_a = await get_period_data(period_a)
     data_b = await get_period_data(period_b)
@@ -267,6 +272,7 @@ async def compare_periods(
     sym = currency_symbol(currency)
 
     return {
+        "category": cat.name if cat else "all",
         "currency": currency,
         "currencies_left_out": others,
         "period_a": {"label": period_a, "income": data_a["total_income"], "expenses": data_a["total_expenses"]},
@@ -284,12 +290,15 @@ async def get_goal_progress(
     db: AsyncSession,
     user_id: str,
     user,
-    status: str = "active",
+    status: str = "all",
 ) -> dict:
+    """Goals that are active, completed or all, sorted the way the Plan page does:
+    one that has reached its target is completed, and cancelled ones are left out."""
     result = await db.execute(
-        select(Goal).where(Goal.user_id == user_id, Goal.deleted_at.is_(None), Goal.status == status)
+        select(Goal).where(Goal.user_id == user_id, Goal.deleted_at.is_(None), Goal.status != "cancelled")
     )
-    goals = result.scalars().all()
+    state = {g: "completed" if g.status == "completed" or g.current_amount >= g.target_amount else "active" for g in result.scalars()}
+    goals = [g for g in state if status not in ("active", "completed") or state[g] == status]
     currency, _, _ = await accounts_in_one_currency(db, user_id)
     sym = currency_symbol(currency)
 
@@ -300,6 +309,7 @@ async def get_goal_progress(
         items.append({
             "id": g.id,
             "name": g.name,
+            "status": state[g],
             "target": float(g.target_amount),
             "current": float(g.current_amount),
             "remaining": round(remaining, 2),

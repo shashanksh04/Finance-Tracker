@@ -24,7 +24,7 @@ def make_analysis_agent(db: AsyncSession, user, llm: ChatOllama):
 
         @tool
         async def compare_periods_tool(period_a: str, period_b: str, category: str = None) -> str:
-            """Compare income/expenses between two periods."""
+            """Compare income/expenses between two periods, for one category if given. Periods are this_month, last_month, this_year or last_year."""
             result = await _compare_periods(db=db, user_id=_uid, user=user, period_a=period_a, period_b=period_b, category=category)
             return json.dumps(result, default=str)
 
